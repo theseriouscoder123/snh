@@ -126,26 +126,34 @@ Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIO
 > (`env=fake`) or the in-app simulator (`env=sim`). Simulated numbers describe the model, not phones.
 > Raw evidence: [`docs/spikes/RESULTS.md`](docs/spikes/RESULTS.md).
 
-### Real phones (Pixel 8 · Galaxy M04 · Galaxy A31)
+### Real phones (Pixel 8 · Galaxy M04 · Galaxy A31), final app, 1 Dec 2026
 
-_Phase 6 (4–5 Dec) re-measures everything on the final app. Until then, these are the **spike** numbers (1 Dec, first
-engine, before the scheduling and security work):_
+Release build. The Pixel 8 stayed on wireless adb throughout (a condition worth knowing: it destabilised Nearby in an early
+spike run, though not in these). The A31's Wi-Fi signal was weak (−92 dBm). Medians of 3 runs unless noted.
 
-| Metric | Measured |
-|---|---|
-| Link round trip p50 / p95 | A31 96 / 331 ms · Pixel 8 168 / 1467 ms (100 pings each) |
-| Effective throughput (1 MB) | A31 1374 kB/s · Pixel 8 513 kB/s (median of 5) |
-| 10-minute soak, 3 phones | 0 / 466 pings lost on both links (wireless adb off) |
-| Failure detection | 5.0 s after the last heartbeat (Nearby's own disconnect arrived after ~48 s) |
-| Job survives a phone being killed | Yes. Same result hash as a no-fault run and as a single phone |
-| Mesh vs fastest phone alone (spike engine) | 7.6 % **slower**. Fixed in Phase 1 in simulation (below); real re-test in Phase 6 |
+| Use case | Fastest phone alone (Pixel 8) | Mesh of 3 (Pixel coordinates) | Speed-up |
+|---|---|---|---|
+| **Photo analysis**, 14 photos, on-device ML Kit | 3.6 s | **1.9 s** | **1.92×** |
+| **Fractal**, Benchmark detail (64 tiles × 60k iterations) | 8.0 s | **6.4 s** | **1.26×** (best run 1.48×) |
+| Same fractal vs a budget phone alone | M04 22.1 s · A31 21.0 s (1 run each) | 6.4 s | **3.5×** / **3.3×** |
+| Fractal, light detail (144 tiles × 1.5k iterations) | 0.5 s | 1.6 s (M04 coordinating) | **0.34×: about 3× slower** |
 
-| Phase 6 (final app, real phones) | Result |
-|---|---|
-| Fractal / photo job: mesh vs fastest phone alone | _to be measured_ |
-| Kill a phone mid-job: detection + recovery time | _to be measured_ |
-| Photo analysis time per photo, per phone | _to be measured_ |
-| Wrong pairing code / approval on real Nearby | _to be measured_ |
+- **Failure handling:** the A31 was switched to airplane mode during a photo job. All 14 photos were still analysed
+  correctly, in 3.7 s. Its photos were copied to healthy phones when it went quiet (3 s), so the job finished **before** it
+  was declared dead (5.1 s after it was last heard). It rejoined on its own when airplane mode went off.
+- **Shared internet:** with the coordinator and the A31 offline, every weather request went through the Pixel
+  (4 cities in 0.73 s median; 5 internet checks in 0.50 s). Only the Pixel advertised `fetch`, so no request went elsewhere.
+- **Security on real Nearby:** a wrong pairing code was rejected 0.43 s after connecting; approval showed the same 4-digit
+  code on both phones; key derivation took 84–123 ms on the budget phones.
+- **The honest lesson:** offloading pays only when each task carries enough work. Light fractal tiles take milliseconds to
+  compute but 100+ ms to cross the radio, so the mesh was slower; photos (~300 ms of ML each) and heavy tiles win. The
+  simulated sweep below predicts the same.
+
+From the spike (first engine, before the scheduling and security work): link round trip p50/p95 A31 96/331 ms,
+Pixel 8 168/1467 ms; 1 MB throughput 1374 kB/s (A31), 513 kB/s (Pixel); 10-minute soak 0/466 pings lost; heartbeat detection
+5.0 s vs ~48 s for Nearby's own disconnect.
+
+Not yet run on the final app: RTT/throughput and the 10-minute soak.
 
 ### Simulated (`env=fake`)
 

@@ -183,3 +183,80 @@ a cost-aware scheduler (README, limitations).
 Failure at scale: 8 phones (compute-heavy), 2 workers silently killed 2 s into the job → correct result in 6 270 ms vs
 4 985 ms healthy (+26 %).
 
+## Phase 6 — real phones (1 Dec 2026, evening) — `env=real`
+
+Phones: Pixel 8 (Android 17), Galaxy M04 SM-M045F (Android 14), Galaxy A31 SM-A315F (Android 12). Release build.
+**Condition:** the Pixel stayed on **wireless adb** for all Phase 6 runs (the participant's choice; no instability was seen
+in these runs, unlike spike soak #1). The A31's Wi-Fi signal was weak (RSSI −92 dBm). Raw logs: `logs/phase6/` (not committed).
+
+**Run 1: joining + security (M04 coordinating, approval on).**
+- Wrong pairing code on the A31: rejected 0.43 s after connecting; the A31 showed "wrong pairing code" and stopped.
+- Correct code: A31 discovery 45 ms, connect 181 ms; session key derivation 84 ms (PBKDF2, 20k iterations).
+- Approval: the 4-digit codes matched on both screens for both phones; both admitted.
+- Finding: the A31 was falsely declared dead twice while idle (silent 6.8 s and 6.3 s; it came back each time, and once
+  Nearby itself dropped and the A31 rejoined on its own). Workers were still scanning while connected. **Fix:** workers stop
+  discovery once connected (re-scan only after losing the coordinator). No suspect/dead events in run 2b after the fix.
+
+**Run 2: light fractal (144 tiles × 1,500 iterations), M04 coordinating.** Pixel alone 612 / 525 / 500 ms; mesh of 3
+1555 / 1692 / 1388 ms → the mesh is **about 3× slower** (median 1555 vs 525 ms). Each tile computes in milliseconds, but a round trip over the radio takes
+100+ ms, so the scheduler kept ~120 of 144 tiles on the coordinator. The real-phone version of the simulated "data-heavy"
+case. Led to a Detail setting (Quick / Heavy / Benchmark) and to making the fastest phone the coordinator.
+
+**Run 2b: Benchmark fractal (64 tiles × 60,000 iterations), Pixel coordinating.**
+
+| Setup | Runs (ms) | Median |
+|---|---|---|
+| Pixel 8 alone | 8100, 8013, 7980 | 8013 ms |
+| Galaxy M04 alone | 22061 | 22061 ms (1 run) |
+| Galaxy A31 alone | 20969 | 20969 ms (1 run) |
+| Mesh: Pixel (coordinator, computes) + M04 + A31 | 6380, 7802, 5401 | **6380 ms** |
+
+- Mesh vs fastest phone alone: **1.26×** (median vs median; best run 1.48×).
+- Mesh vs M04 alone: 3.46×; vs A31 alone: 3.29× (single baseline runs).
+- Ideal from the measured single-phone rates (1/8.013 + 1/22.061 + 1/20.969 jobs/s) = 4.59 s (1.75×); the median reached 72 % of it.
+- Tile split per run: Pixel 28/26/27, M04 28/18/30, A31 8/20/7. Tile cost varies a lot (tiles full of "inside" pixels are
+  expensive), which explains the spread between runs.
+- No suspect/dead events during the mesh runs.
+
+**Run 3: offline photo analysis, 14 sample photos (Wikimedia Commons, see `sample_photos/CREDITS.md`), Pixel coordinating.**
+
+| Run | Time | Split (Pixel / M04 / A31) |
+|---|---|---|
+| 3a #1 | 2582 ms | 7 / 3 / 4 |
+| 3a #2 | 1803 ms | 7 / 3 / 4 |
+| 3a #3 | 1888 ms | 7 / 4 / 3 |
+| 3b: A31 switched to airplane mode ~3 s in | 3718 ms, all 14 analysed, correct | 9 / 5 / 0 |
+
+- 4376 KB of downscaled JPEGs sent per run. Learned per-photo ML time: Pixel 284 ms, M04 336 ms, A31 384 ms.
+- Search: "closed" and "exit" found the matching signs; "flood" found nothing (no such label or text in the results).
+  The participant judged the labels and recognised text good.
+- 3b: the job **finished before the A31 was declared dead** (job done 23:01:17.46; A31 suspect at +3.0 s, dead at
+  23:01:18.93, 5102 ms after last heard). Its tasks were copied to healthy phones when it went quiet, so no migration was
+  needed after the verdict.
+- Side effect when the A31 came back: Nearby had upgraded both links to a **Wi-Fi Direct group hosted by the Pixel**. When
+  the A31's link hit Nearby's own 30 s keep-alive timeout, Nearby's ReconnectManager re-hosted the Wi-Fi Direct group, which
+  also broke the M04's channel. The M04 was declared dead (5111 ms after last heard), Nearby dropped both at 23:02:05, and both
+  rejoined on their own within 1.5 s (A31) and 10 s (M04). No job was running. Same pattern as the spike's "losing one worker
+  briefly stalls the other link", now explained by the Pixel's Nearby log.
+
+**Run 3c: Pixel alone, same 14 photos:** 3794 / 3425 / 3633 ms (median 3633 ms).
+→ Mesh of 3 (median 1888 ms) is **1.92× faster** than the Pixel alone for photo analysis.
+Ideal from the learned per-photo times (compute only) is about 2.6×; the rest goes on sending 4.4 MB of photos.
+
+**Pending A/B test (participant asked to keep it for later):** set Nearby `ConnectionType.NON_DISRUPTIVE` on advertising
+and connection options, to see whether it avoids the shared Wi-Fi Direct group whose re-hosting dropped the M04 in 3b.
+Docs don't say whether it prevents Wi-Fi Direct; expected trade-off is slower photo uploads. Measure before adopting.
+
+**Run 4a: shared internet. M04 coordinating with no internet (mobile data off, Wi-Fi network forgotten); A31 also
+offline; only the Pixel online.** The coordinator saw exactly one capable phone for `fetch` (`capable=1`), and every
+request went through the Pixel:
+
+| Job | Runs | Done by |
+|---|---|---|
+| Weather (Open-Meteo), 4 cities | 1191 / 734 / 648 ms (median 734 ms) | Pixel 4/4 each run |
+| Internet check ×5 | 499 ms | Pixel 5/5 |
+
+End to end: request over Nearby (M04 → Pixel), HTTPS fetch on the Pixel, answer back. The coordinator started this session
+with approval off. The Pixel's disconnect afterwards was deliberate (detected via Nearby disconnect, 1.4 s after last heard).
+Runs 4b (RTT/throughput) and 4c (10-min soak): not yet run.
+

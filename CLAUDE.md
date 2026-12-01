@@ -29,8 +29,9 @@ Chosen on 1 Dec after the spike (see `docs/DECISIONS.md` D-001). The spike's mea
 ## Hardware
 3 physical Android phones (details in `docs/spikes/devicemesh-spike-plan.md` §Devices):
 Pixel 8 (Android 17, wireless adb only), Galaxy M04 SM-M045F (Android 14, USB), Galaxy A31 SM-A315F (Android 12, USB).
-- **Wireless adb on a phone breaks Nearby stability** (spike soak #1). Turn wireless debugging OFF on the Pixel during
-  any measurement or demo; pull its logs afterwards (they stay buffered on the phone).
+- The Pixel stays on **wireless adb permanently** (participant's decision, 1 Dec evening). Spike soak #1 linked wireless
+  adb to Nearby flapping, but Phase 6 runs with it on were stable. Record "Pixel on wireless adb" as a condition with
+  every real measurement, and suspect it first if the Pixel's link flaps.
 - Emulators are fine for UI work. They are **not** valid for Nearby Connections or performance numbers.
 
 ## Repo layout

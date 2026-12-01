@@ -25,3 +25,4 @@ Add a row **the moment** something is introduced.
 | Open-Meteo Forecast API (web service, no key) | v1 | Use case B: weather fetched through the gateway phone. Attribution shown in-app | CC BY 4.0 (data) | app |
 | Google connectivity check endpoint (`connectivitycheck.gstatic.com/generate_204`) | — | Use case B: internet check | Public endpoint | app |
 | Java Cryptography Architecture (`javax.crypto`: AES-GCM, HMAC-SHA256, PBKDF2; part of the JDK / Android platform) | JDK 17 API / Android 8+ | Mesh security: per-link encryption, key derivation | Platform API (GPL-2.0 with Classpath Exception for OpenJDK; Android: Apache-2.0) | mesh-core |
+| Sample photos from Wikimedia Commons (14 images, 1280 px) | downloaded 1 Dec 2026 | Use case E demo input (photo analysis); not committed, credits in `sample_photos/CREDITS.md` | CC0 / CC BY 2.0, 4.0 / CC BY-SA 2.0, 4.0 (per image) | demo |

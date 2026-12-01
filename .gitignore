@@ -26,3 +26,6 @@ logs/
 .kotlin/
 *.apk
 *.aab
+
+# Sample photos for the demo (Wikimedia Commons, see sample_photos/CREDITS.md); images stay out of git
+sample_photos/*.jpg
