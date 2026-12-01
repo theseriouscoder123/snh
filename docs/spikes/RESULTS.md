@@ -54,3 +54,28 @@ heartbeat 1 s, dead after 5 missed. Speed-up test: one radio per node at 2 MB/s,
 ## Decision matrix
 
 Not used: LifeCache was not spiked, so there was nothing to compare. The decision and its evidence are in `DECISIONS.md` D-001.
+
+---
+
+# Build results
+
+## Phase 1 — speed (1 Dec 2026, simulated only: `env=fake`)
+
+Changes: speed-aware scheduling (each phone's moving-average compute time, reported by workers; tasks go to the phone with
+the earliest estimated finish), the coordinator computes too, tail re-execution (idle phone takes a copy of the in-flight
+task expected to finish last, or one held by a SUSPECT phone; first result wins, the other copy is cancelled), adaptive
+retry timeouts. Tests: `mesh-core/src/test/.../SchedulingTest.kt` (23/23 mesh-core tests green).
+
+Simulated setup mirroring the spike: fast phone 400 ms/tile, slow phone 1600 ms/tile (4× slower, like Pixel 8 vs A31,
+scaled 5× down), 24 tiles × 64 KB, 500 kB/s links, 50 ± 20 ms latency. Fastest phone alone = 9600 ms.
+
+| Scenario (simulated) | Time | vs fastest alone |
+|---|---|---|
+| Fast + slow worker, coordinator idle, **speculation off** | 9854 ms | 2.6 % slower (reproduces the spike's real 7.6 % slowdown) |
+| Fast + slow worker, coordinator idle, speculation on | 8241 ms | 14 % faster |
+| Coordinator (fast) computes + fast + slow worker | 5017 ms | **1.91×** (ideal capacity 2.25×) |
+| Worker killed mid-job (3 equal workers), speculation on | job done 3243 ms after the kill, before the DEAD verdict | — |
+| Phone stalls 4 s (SUSPECT, not dead) | its tasks copied to a healthy phone; no false DEAD | — |
+
+Learned speed matched the simulated cost exactly (400 ms for the fast phone); the 4×-slower phone got ≤ 1/3 of the fast phone's tiles.
+**Not yet measured on real phones** (Phase 6).

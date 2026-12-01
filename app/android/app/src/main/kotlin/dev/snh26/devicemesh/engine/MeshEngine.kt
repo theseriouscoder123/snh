@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.snh26.mesh.Coordinator
+import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.Worker
@@ -105,7 +106,11 @@ object MeshEngine {
         log("SETUP role=$role name=$name rounds=$rounds")
         scope.launch {
             when (role) {
-                Role.COORDINATOR -> coordinator = Coordinator(t, scope, codec, MeshConfig(), ::clock, "real", ::log).also { it.start() }
+                // The coordinator phone computes too (Phase 1): it's often the fastest phone in the room.
+                Role.COORDINATOR -> coordinator = Coordinator(
+                    t, scope, codec, MeshConfig(), ::clock, "real", ::log,
+                    local = LocalCompute(capabilities(), executor(rounds)), localName = name,
+                ).also { it.start() }
                 Role.WORKER -> worker = Worker(t, scope, codec, ::capabilities, executor(rounds), MeshConfig(), ::log).also { it.start() }
             }
         }
@@ -212,6 +217,7 @@ object MeshEngine {
                     .put("id", w.id.v).put("name", w.name).put("status", w.status.name)
                     .put("inFlight", w.inFlight).put("completed", w.completed)
                     .put("cores", w.caps.cpuCores).put("battery", w.caps.batteryPct).put("charging", w.caps.charging)
+                    .put("isLocal", w.isLocal).put("avgTaskMs", w.avgTaskMs ?: JSONObject.NULL)
             )
         }
         val log = synchronized(logLines) { JSONArray(logLines.toList()) }

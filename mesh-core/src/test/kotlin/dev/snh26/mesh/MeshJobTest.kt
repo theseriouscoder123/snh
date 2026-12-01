@@ -34,22 +34,30 @@ class MeshJobTest {
 
     private class Mesh(val net: FakeNetwork, val coordinator: Coordinator, val workers: Map<NodeId, Worker>)
 
+    /**
+     * [workerCosts] = simulated ms per tile for each worker (default: all [costMs]).
+     * [localCostMs] = if set, the coordinator computes too at this speed.
+     */
     private fun TestScope.mesh(
-        workerCount: Int,
+        workerCount: Int = 0,
         net: FakeNetwork.Config,
         seed: Long = 7,
         rogueKey: ByteArray? = null,
+        workerCosts: List<Long> = List(workerCount) { costMs },
+        localCostMs: Long? = null,
+        config: MeshConfig = MeshConfig(),
     ): Mesh {
         val clock = { testScheduler.currentTime }
         val network = FakeNetwork(backgroundScope, clock, net, seed)
-        val c = Coordinator(network.node("C"), backgroundScope, FrameCodec(goodKey), MeshConfig(), clock, "fake", benchOnly)
-        val workers = (1..workerCount).associate { i ->
-            val t = network.node("W$i")
-            t.localId to Worker(t, backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(costMs, inner))
+        val local = localCostMs?.let { LocalCompute(caps(), SimulatedCostExecutor(it, inner)) }
+        val c = Coordinator(network.node("C"), backgroundScope, FrameCodec(goodKey), config, clock, "fake", benchOnly, local)
+        val workers = workerCosts.withIndex().associate { (i, cost) ->
+            val t = network.node("W${i + 1}")
+            t.localId to Worker(t, backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(cost, inner), config, clock = clock)
         }.toMutableMap()
         if (rogueKey != null) {
             val t = network.node("ROGUE")
-            workers[t.localId] = Worker(t, backgroundScope, FrameCodec(rogueKey), ::caps, SimulatedCostExecutor(costMs, inner))
+            workers[t.localId] = Worker(t, backgroundScope, FrameCodec(rogueKey), ::caps, SimulatedCostExecutor(costMs, inner), clock = clock)
         }
         c.start()
         workers.values.forEach { it.start() }
@@ -69,8 +77,29 @@ class MeshJobTest {
     }
 
     @Test
-    fun workerKilledMidJob_jobCompletesViaMigration() = runTest {
+    fun workerKilledMidJob_withSpeculation_finishesBeforeDeathIsDeclared() = runTest {
+        // Default config: when the killed phone turns SUSPECT (3 missed heartbeats), idle phones copy its tasks,
+        // so the job doesn't have to wait for the DEAD verdict (5 missed).
         val m = mesh(workerCount = 3, net = FakeNetwork.Config())
+        val victim = NodeId("W2")
+        val result = async { m.coordinator.runJob(newJob()) }
+        advanceTimeBy(1_500)
+        val killedAt = currentTime
+        m.net.kill(victim)
+
+        assertEquals(expected(), result.await())
+        val finishedAfterKill = currentTime - killedAt
+        assertTrue(m.coordinator.events.any { it is CoordinatorEvent.TaskSpeculated && it.original == victim })
+        advanceTimeBy(10_000) // detection still happens afterwards
+        val dead = m.coordinator.events.filterIsInstance<CoordinatorEvent.NodeDead>().single()
+        assertTrue(dead.at - killedAt > finishedAfterKill, "job should finish before the death verdict")
+        println("BENCH spike=mesh env=fake metric=job_done_after_kill_ms value=$finishedAfterKill speculation=on")
+    }
+
+    @Test
+    fun workerKilledMidJob_jobCompletesViaMigration() = runTest {
+        // Pure migration path (speculation off): the dead phone's tasks are re-queued once it's declared DEAD.
+        val m = mesh(workerCount = 3, net = FakeNetwork.Config(), config = MeshConfig(speculation = false))
         val victim = NodeId("W2")
         val result = async { m.coordinator.runJob(newJob()) }
 

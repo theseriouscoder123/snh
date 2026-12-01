@@ -35,7 +35,7 @@ class SessionScreen extends StatelessWidget {
           if (state.busy != null)
             Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
           if (isCoordinator) ...[
-            Text('Workers (${state.workers.length})', style: Theme.of(context).textTheme.titleMedium),
+            Text('Phones in the mesh (${state.workers.length})', style: Theme.of(context).textTheme.titleMedium),
             if (state.workers.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 24),
@@ -77,9 +77,10 @@ class _WorkerTile extends StatelessWidget {
     return Card(
       child: ListTile(
         leading: Icon(Icons.smartphone, color: color),
-        title: Text(w.name),
+        title: Text(w.isLocal ? '${w.name} (this phone)' : w.name),
         subtitle: Text('${w.cores} cores · battery ${w.battery}%${w.charging ? ' ⚡' : ''} · '
-            'in flight ${w.inFlight} · done ${w.completed}'),
+            'in flight ${w.inFlight} · done ${w.completed}'
+            '${w.avgTaskMs != null ? ' · ${w.avgTaskMs} ms/task' : ''}'),
         trailing: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
       ),
     );

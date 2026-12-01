@@ -35,8 +35,13 @@ data class Heartbeat(val seq: Long, val caps: Capabilities) : MeshMessage
 @Serializable @SerialName("assign")
 data class TaskAssign(val jobId: String, val taskId: Int, val attempt: Int) : MeshMessage
 
+/** [computeMs] = pure compute time measured on the worker; the scheduler uses it to learn each phone's speed. */
 @Serializable @SerialName("result")
-data class TaskResult(val jobId: String, val taskId: Int) : MeshMessage
+data class TaskResult(val jobId: String, val taskId: Int, val computeMs: Long = 0) : MeshMessage
+
+/** Another copy of this task already finished (tail re-execution): skip it if it hasn't started yet. */
+@Serializable @SerialName("cancel")
+data class TaskCancel(val jobId: String, val taskId: Int) : MeshMessage
 
 /** Link benchmark: coordinator sends Ping (optionally with a payload of N bytes), worker answers Pong with no payload. */
 @Serializable @SerialName("ping")

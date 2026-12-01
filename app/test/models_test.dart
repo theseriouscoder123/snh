@@ -8,7 +8,7 @@ void main() {
     final json = jsonDecode('''
       {"role":"COORDINATOR","name":"SM-M045F","busy":"Tile job (mesh)","connected":false,"tasksExecuted":0,
        "workers":[{"id":"MTKC","name":"Pixel8","status":"SUSPECT","inFlight":2,"completed":7,"cores":9,
-                   "battery":60,"charging":true}],
+                   "battery":60,"charging":true,"isLocal":false,"avgTaskMs":1980}],
        "log":["MESH job_start"]}''') as Map<String, dynamic>;
     final s = MeshState.fromJson(json);
     expect(s.role, MeshRole.coordinator);
@@ -16,6 +16,8 @@ void main() {
     expect(s.busy, 'Tile job (mesh)');
     expect(s.workers.single.status, WorkerStatus.suspect);
     expect(s.workers.single.completed, 7);
+    expect(s.workers.single.avgTaskMs, 1980);
+    expect(s.workers.single.isLocal, isFalse);
     expect(s.log, ['MESH job_start']);
   });
 

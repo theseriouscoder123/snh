@@ -4,6 +4,27 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-006 — Scheduler: earliest-estimated-finish + tail re-execution; coordinator computes
+**Date:** 1 Dec 2026
+**Decision:** Workers report compute time per task; the coordinator keeps a moving average per phone and gives each task to
+the phone with the earliest estimated finish ((held tasks + 1) × average). When the queue is empty, an idle phone takes a copy
+of the in-flight task expected to finish last (or one held by a SUSPECT phone); first result wins, the other is cancelled.
+The coordinator phone also computes. Retry timeouts scale with each phone's measured speed (min 5 s).
+**Why:** The spike's real run was 7.6 % slower than the Pixel alone because equal treatment let a 4×-slower phone hold up the
+tail and the coordinator sat idle. The simulator reproduces that and shows the fix (RESULTS.md, Build results, Phase 1).
+**Trade-off:** Speculative copies cost some duplicate work and bandwidth; a stalled phone now gets its work copied at
+SUSPECT (3 s) instead of DEAD (5 s), which also hides brief radio stalls.
+
+## D-005 — Use cases: fractal renderer + internet gateway first, offline photo analysis as hero
+**Date:** 1 Dec 2026
+**Decision:** Demo three use cases in this order: A. mesh fractal renderer, B. shared internet gateway, E. offline photo
+analysis (ML Kit labelling + text recognition). Build plan in `docs/PLAN.md`.
+**Why:** A makes partitioning and migration visible in seconds; B shows capability negotiation using the PS's own example
+("Phone D provides network"); E answers "why not the cloud?" with a real offline, privacy-preserving use (field teams,
+disaster survey). Together they cover every expected-output bullet of AD-04.
+**Trade-off:** Three workloads instead of one; considered and not chosen: room sensing map, mesh backup, document-only scanner,
+video compression (stitching risk too high for the time left).
+
 ## D-004 — Spike code becomes the baseline; LifeCache and the spike app are removed
 **Date:** 1 Dec 2026
 **Decision:** Keep `mesh-core` (tested engine) as the baseline. Delete everything LifeCache (modules, spike doc, downloaded

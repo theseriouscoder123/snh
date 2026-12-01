@@ -10,6 +10,7 @@ import dev.snh26.mesh.protocol.MeshMessage
 import dev.snh26.mesh.protocol.Ping
 import dev.snh26.mesh.protocol.Pong
 import dev.snh26.mesh.protocol.TaskAssign
+import dev.snh26.mesh.protocol.TaskCancel
 import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.transport.NodeId
 import dev.snh26.mesh.transport.Transport
@@ -34,6 +35,8 @@ class Worker(
     private val executor: TaskExecutor,
     private val config: MeshConfig = MeshConfig(),
     private val log: (String) -> Unit = {},
+    /** Milliseconds; tests pass the virtual-time clock so measured compute times are meaningful. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private var coordinator: NodeId? = null
     private var connecting = false
@@ -42,7 +45,13 @@ class Worker(
     private val running = mutableSetOf<Pair<String, Int>>()
     private val slot = Mutex() // one compute slot per phone: an honest baseline for speed-up numbers
 
+    private val cancelled = mutableSetOf<Pair<String, Int>>()
+
     var tasksExecuted = 0
+        private set
+
+    /** Tasks cancelled before they started (a copy finished first on another phone). */
+    var tasksSkipped = 0
         private set
 
     fun start() {
@@ -114,6 +123,10 @@ class Worker(
         }
         val m = when (val msg = frame.message) {
             is Ping -> return send(from, Pong(msg.seq))
+            is TaskCancel -> {
+                cancelled += msg.jobId to msg.taskId
+                return
+            }
             is TaskAssign -> msg
             else -> return
         }
@@ -124,11 +137,20 @@ class Worker(
         }
         if (!running.add(key)) return // a retry arrived while we're still computing it
         scope.launch {
-            val out = slot.withLock { executor.execute(frame.payload) }
-            results[key] = out
+            val out = slot.withLock {
+                // Queued behind another task, and meanwhile a copy finished elsewhere: don't waste the CPU.
+                if (key in cancelled) return@withLock null
+                val t0 = clock()
+                executor.execute(frame.payload) to (clock() - t0)
+            }
             running -= key
+            if (out == null) {
+                tasksSkipped++
+                return@launch
+            }
+            results[key] = out.first
             tasksExecuted++
-            send(from, TaskResult(m.jobId, m.taskId), out)
+            send(from, TaskResult(m.jobId, m.taskId, computeMs = out.second), out.first)
         }
     }
 

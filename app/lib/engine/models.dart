@@ -13,6 +13,8 @@ class WorkerInfo {
     required this.cores,
     required this.battery,
     required this.charging,
+    this.isLocal = false,
+    this.avgTaskMs,
   });
 
   final String id;
@@ -24,6 +26,12 @@ class WorkerInfo {
   final int battery;
   final bool charging;
 
+  /// The coordinator's own phone (it computes too).
+  final bool isLocal;
+
+  /// Learned average compute time per task; null until the phone has finished one.
+  final int? avgTaskMs;
+
   factory WorkerInfo.fromJson(Map<String, dynamic> j) => WorkerInfo(
         id: j['id'] as String,
         name: j['name'] as String,
@@ -33,6 +41,8 @@ class WorkerInfo {
         cores: j['cores'] as int,
         battery: j['battery'] as int,
         charging: j['charging'] as bool,
+        isLocal: j['isLocal'] as bool? ?? false,
+        avgTaskMs: j['avgTaskMs'] as int?,
       );
 }
 

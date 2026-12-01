@@ -1,5 +1,6 @@
 package dev.snh26.mesh
 
+import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Frame
@@ -9,6 +10,7 @@ import dev.snh26.mesh.protocol.Hello
 import dev.snh26.mesh.protocol.Ping
 import dev.snh26.mesh.protocol.Pong
 import dev.snh26.mesh.protocol.TaskAssign
+import dev.snh26.mesh.protocol.TaskCancel
 import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.transport.NodeId
 import dev.snh26.mesh.transport.Transport
@@ -18,20 +20,30 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class MeshConfig(
     val heartbeatIntervalMs: Long = 1_000,
     val suspectAfterMissed: Int = 3,
     val deadAfterMissed: Int = 5,
-    /** Resend an assignment if no result arrives in this time (covers dropped messages). */
-    val taskTimeoutMs: Long = 5_000,
+    /** Resend an assignment after max(this, timeoutFactor × the holder's expected time). Covers dropped messages. */
+    val minTaskTimeoutMs: Long = 5_000,
+    val timeoutFactor: Double = 3.0,
     /** 2 = the worker always has the next tile queued while computing, hiding transfer time. */
     val maxInFlightPerWorker: Int = 2,
+    /** Tail re-execution: idle phones take a copy of the slowest in-flight task; first result wins. */
+    val speculation: Boolean = true,
+    /** Weight of the newest sample in each phone's moving-average task time. */
+    val speedAlpha: Double = 0.3,
     val tickMs: Long = 100,
 )
 
 enum class NodeStatus { ALIVE, SUSPECT, DEAD }
+
+/** The coordinator phone can also compute (it's a phone too). */
+class LocalCompute(val caps: Capabilities, val executor: TaskExecutor)
 
 sealed interface CoordinatorEvent {
     val at: Long
@@ -41,6 +53,7 @@ sealed interface CoordinatorEvent {
     data class NodeDead(val node: NodeId, override val at: Long, val reassigned: Int, val reason: String) : CoordinatorEvent
     data class RecoveryComplete(val node: NodeId, override val at: Long) : CoordinatorEvent
     data class TaskRetried(val taskId: Int, val node: NodeId, val attempt: Int, override val at: Long) : CoordinatorEvent
+    data class TaskSpeculated(val taskId: Int, val copyOn: NodeId, val original: NodeId, override val at: Long) : CoordinatorEvent
     data class DuplicateResult(val taskId: Int, val node: NodeId, override val at: Long) : CoordinatorEvent
     data class Rejected(val peer: NodeId, val reason: String, override val at: Long) : CoordinatorEvent
     data class JobCompleted(val jobId: String, override val at: Long) : CoordinatorEvent
@@ -48,7 +61,15 @@ sealed interface CoordinatorEvent {
 
 /**
  * Coordinator = capability registry + scheduler + failure detector + migration + aggregator.
- * The phone that starts the job is the coordinator (simplest rule; no re-election in the spike).
+ * The phone that starts the job is the coordinator (no re-election yet). With [local] set it also computes.
+ *
+ * Scheduling (why it looks like this):
+ * - Each phone's speed is learned from the compute time workers report (moving average).
+ * - A task goes to the phone that would finish it EARLIEST: (tasks it already holds + 1) × its average task time.
+ *   So a phone 4× slower naturally gets ~4× fewer tasks.
+ * - Tail re-execution: once nothing is pending, an idle phone gets a COPY of the in-flight task expected to finish last
+ *   (or one held by a SUSPECT phone). Whichever copy finishes first wins; the other is cancelled. Results are idempotent by
+ *   task id, so duplicates are harmless. This stops one slow or stalled phone from holding up the whole job.
  *
  * Threading: all state is plain mutable maps, so [scope] MUST be single-threaded
  * (test dispatcher, or Dispatchers.Default.limitedParallelism(1) on Android), and [runJob] must be called on it.
@@ -61,16 +82,34 @@ class Coordinator(
     private val clock: () -> Long,
     private val env: String,
     private val log: (String) -> Unit = {},
+    private val local: LocalCompute? = null,
+    private val localName: String = transport.localId.v,
 ) {
-    private class WorkerState(val id: NodeId, var name: String, var caps: Capabilities, var lastSeen: Long) {
+    private class WorkerState(
+        val id: NodeId,
+        var name: String,
+        var caps: Capabilities,
+        var lastSeen: Long,
+        val isLocal: Boolean = false,
+    ) {
         var status = NodeStatus.ALIVE
         val inFlight = mutableSetOf<Int>()
+        var avgTaskMs: Double? = null
     }
 
     /** Read-only view for the UI. */
-    data class WorkerInfo(val id: NodeId, val name: String, val status: NodeStatus, val inFlight: Int, val completed: Int, val caps: Capabilities)
+    data class WorkerInfo(
+        val id: NodeId,
+        val name: String,
+        val status: NodeStatus,
+        val inFlight: Int,
+        val completed: Int,
+        val caps: Capabilities,
+        val isLocal: Boolean,
+        val avgTaskMs: Long?,
+    )
 
-    private class Assignment(val node: NodeId, var sentAt: Long, var attempt: Int)
+    private class Assignment(val node: NodeId, var sentAt: Long, var attempt: Int, val speculative: Boolean)
 
     private val workers = linkedMapOf<NodeId, WorkerState>()
     private val _events = mutableListOf<CoordinatorEvent>()
@@ -79,17 +118,22 @@ class Coordinator(
     private var job: TileJob? = null
     private var done: CompletableDeferred<String>? = null
     private val pending = ArrayDeque<Int>()
-    private val assignments = mutableMapOf<Int, Assignment>()
+    private val assignments = mutableMapOf<Int, MutableList<Assignment>>() // a task can have 2 copies in flight
     private val results = mutableMapOf<Int, ByteArray>()
     private val deadAt = mutableMapOf<NodeId, Long>()
     private val recovering = mutableMapOf<NodeId, MutableSet<Int>>()
     private val completedBy = mutableMapOf<NodeId, Int>()
+    private val localSlot = Mutex()
+
+    init {
+        if (local != null) workers[transport.localId] = WorkerState(transport.localId, localName, local.caps, clock(), isLocal = true)
+    }
 
     fun status(node: NodeId): NodeStatus? = workers[node]?.status
     val aliveWorkers: List<NodeId> get() = workers.values.filter { it.status == NodeStatus.ALIVE }.map { it.id }
     fun tasksCompletedBy(): Map<NodeId, Int> = completedBy.toMap()
     fun snapshot(): List<WorkerInfo> = workers.values.map {
-        WorkerInfo(it.id, it.name, it.status, it.inFlight.size, completedBy[it.id] ?: 0, it.caps)
+        WorkerInfo(it.id, it.name, it.status, it.inFlight.size, completedBy[it.id] ?: 0, it.caps, it.isLocal, it.avgTaskMs?.toLong())
     }
     fun nameOf(node: NodeId): String = workers[node]?.name ?: node.v
 
@@ -125,7 +169,8 @@ class Coordinator(
         check(this.job == null) { "one job at a time" }
         this.job = job
         pending.clear(); pending.addAll(job.tiles.indices)
-        assignments.clear(); results.clear(); completedBy.clear()
+        assignments.clear(); results.clear(); completedBy.clear(); recovering.clear()
+        workers.values.forEach { it.inFlight.clear() }
         val d = CompletableDeferred<String>()
         done = d
         log("MESH job_start job=${job.id} tasks=${job.tiles.size} workers=${aliveWorkers.size}")
@@ -159,7 +204,7 @@ class Coordinator(
             is Heartbeat -> register(from, m.caps, null)
             is TaskResult -> onResult(from, m, frame.payload)
             is Pong -> pings[m.seq]?.complete(Unit)
-            is TaskAssign, is Ping -> Unit // coordinators don't take work in the spike
+            is TaskAssign, is TaskCancel, is Ping -> Unit
         }
     }
 
@@ -189,15 +234,29 @@ class Coordinator(
         val j = job ?: return
         if (m.jobId != j.id) return
         val now = clock()
-        workers[from]?.let { it.inFlight -= m.taskId; it.lastSeen = now }
+        val w = workers[from]
+        if (w != null) {
+            w.inFlight -= m.taskId
+            if (!w.isLocal) w.lastSeen = now
+            if (m.computeMs > 0) {
+                val prev = w.avgTaskMs
+                w.avgTaskMs = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
+            }
+        }
+        assignments[m.taskId]?.removeAll { it.node == from }
         if (m.taskId in results) {
-            // Idempotent by taskId: a retried or migrated task may finish twice; keep the first answer.
+            // Idempotent by taskId: a retried, migrated or speculative copy may finish twice; keep the first answer.
             record(CoordinatorEvent.DuplicateResult(m.taskId, from, now))
+            dispatch()
             return
         }
         results[m.taskId] = payload
         completedBy[from] = (completedBy[from] ?: 0) + 1
-        assignments.remove(m.taskId)?.let { if (it.node != from) workers[it.node]?.inFlight?.remove(m.taskId) }
+        // Any other copy of this task is now wasted work: cancel it.
+        assignments.remove(m.taskId)?.forEach { other ->
+            workers[other.node]?.inFlight?.remove(m.taskId)
+            if (workers[other.node]?.isLocal == false) send(other.node, Frame(TaskCancel(j.id, m.taskId)))
+        }
         pending.remove(m.taskId) // it may have been re-queued after a node was wrongly declared dead
 
         for ((node, tasks) in recovering.entries.toList()) {
@@ -210,35 +269,84 @@ class Coordinator(
 
         if (results.size == j.tiles.size) {
             record(CoordinatorEvent.JobCompleted(j.id, now))
-            log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${it.key}:${it.value}" }}")
+            log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${nameOf(it.key)}:${it.value}" }}")
             done?.complete(j.aggregate(j.tiles.indices.map { results.getValue(it) }))
         } else {
             dispatch()
         }
     }
 
-    /**
-     * Scheduler: give the next pending task to the ALIVE worker with the lowest load per CPU core.
-     * SUSPECT workers get nothing new but keep what they have (they may just be slow).
-     */
+    /** Average task time across phones we've measured; a reasonable guess for a phone we haven't measured yet. */
+    private fun fallbackMs(): Double {
+        val known = workers.values.mapNotNull { it.avgTaskMs }.sorted()
+        return if (known.isEmpty()) 1_000.0 else known[known.size / 2]
+    }
+
+    private fun estimateMs(w: WorkerState) = w.avgTaskMs ?: fallbackMs()
+
+    private fun canTakeWork(w: WorkerState) = w.status == NodeStatus.ALIVE && w.inFlight.size < config.maxInFlightPerWorker
+
+    /** Earliest-estimated-finish scheduling, then tail re-execution once the queue is empty. */
     private suspend fun dispatch() {
         val j = job ?: return
         while (pending.isNotEmpty()) {
-            val w = workers.values
-                .filter { it.status == NodeStatus.ALIVE && it.inFlight.size < config.maxInFlightPerWorker }
-                .minByOrNull { (it.inFlight.size + 1).toDouble() / it.caps.cpuCores.coerceAtLeast(1) }
-                ?: return
-            val taskId = pending.removeFirst()
-            assignments[taskId] = Assignment(w.id, clock(), 1)
-            w.inFlight += taskId
-            sendAssign(w.id, j, taskId, 1)
+            val w = workers.values.filter(::canTakeWork).minByOrNull { (it.inFlight.size + 1) * estimateMs(it) } ?: break
+            assign(w, j, pending.removeFirst(), speculative = false)
+        }
+        if (pending.isEmpty() && config.speculation) speculate(j)
+    }
+
+    private suspend fun speculate(j: TileJob) {
+        val now = clock()
+        while (true) {
+            val idle = workers.values.filter { it.status == NodeStatus.ALIVE && it.inFlight.isEmpty() }
+                .minByOrNull(::estimateMs) ?: return
+            // Candidates: tasks with exactly one copy in flight, held by someone else.
+            val best = assignments.entries
+                .filter { (id, copies) -> id !in results && copies.size == 1 && copies[0].node != idle.id }
+                .map { (id, copies) ->
+                    val holder = workers.getValue(copies[0].node)
+                    // Time until the holder is expected to finish it. A SUSPECT holder may never finish.
+                    val remaining = if (holder.status != NodeStatus.ALIVE) Double.MAX_VALUE
+                    else holder.inFlight.size * estimateMs(holder) - (now - copies[0].sentAt)
+                    Triple(id, holder, remaining)
+                }
+                .maxByOrNull { it.third } ?: return
+            // Only worth it if the idle phone would likely finish first.
+            if (best.third <= estimateMs(idle)) return
+            record(CoordinatorEvent.TaskSpeculated(best.first, idle.id, best.second.id, now))
+            assign(idle, j, best.first, speculative = true)
+        }
+    }
+
+    private suspend fun assign(w: WorkerState, j: TileJob, taskId: Int, speculative: Boolean) {
+        assignments.getOrPut(taskId) { mutableListOf() } += Assignment(w.id, clock(), 1, speculative)
+        w.inFlight += taskId
+        if (w.isLocal) runLocally(j, taskId) else sendAssign(w.id, j, taskId, 1)
+    }
+
+    /** The coordinator's own compute slot: same rules as a worker (one task at a time, skip if already done). */
+    private fun runLocally(j: TileJob, taskId: Int) {
+        val compute = local ?: return
+        scope.launch {
+            val out = localSlot.withLock {
+                if (job?.id != j.id || taskId in results) return@withLock null
+                val t0 = clock()
+                compute.executor.execute(j.tiles[taskId]) to (clock() - t0)
+            }
+            if (out == null) {
+                workers[transport.localId]?.inFlight?.remove(taskId)
+                assignments[taskId]?.removeAll { it.node == transport.localId }
+                return@launch
+            }
+            onResult(transport.localId, TaskResult(j.id, taskId, out.second), out.first)
         }
     }
 
     private suspend fun tick() {
         val now = clock()
         for (w in workers.values.toList()) {
-            if (w.status == NodeStatus.DEAD) continue
+            if (w.status == NodeStatus.DEAD || w.isLocal) continue
             val missed = (now - w.lastSeen) / config.heartbeatIntervalMs
             if (missed >= config.deadAfterMissed) {
                 markDead(w.id, "missed_heartbeats=$missed")
@@ -249,37 +357,51 @@ class Coordinator(
             }
         }
         val j = job ?: return
-        for ((taskId, a) in assignments.entries.toList()) {
-            if (now - a.sentAt >= config.taskTimeoutMs && workers[a.node]?.status == NodeStatus.ALIVE) {
-                a.attempt++
-                a.sentAt = now
-                record(CoordinatorEvent.TaskRetried(taskId, a.node, a.attempt, now))
-                sendAssign(a.node, j, taskId, a.attempt)
+        for ((taskId, copies) in assignments.entries.toList()) {
+            for (a in copies.toList()) {
+                val holder = workers[a.node] ?: continue
+                if (holder.isLocal || holder.status != NodeStatus.ALIVE) continue
+                // Adaptive timeout: a slow phone legitimately takes longer, a fast one shouldn't wait 5 s for a lost message.
+                val timeout = maxOf(config.minTaskTimeoutMs.toDouble(), config.timeoutFactor * estimateMs(holder) * maxOf(1, holder.inFlight.size))
+                if (now - a.sentAt >= timeout) {
+                    a.attempt++
+                    a.sentAt = now
+                    record(CoordinatorEvent.TaskRetried(taskId, a.node, a.attempt, now))
+                    sendAssign(a.node, j, taskId, a.attempt)
+                }
             }
         }
+        if (pending.isEmpty() && config.speculation) speculate(j) // a phone may just have become SUSPECT
     }
 
-    /** Migration: a dead node's unfinished tasks go back to the FRONT of the queue and are rescheduled at once. */
+    /** Migration: a dead node's unfinished tasks go back to the FRONT of the queue, unless another copy is still running. */
     private suspend fun markDead(id: NodeId, reason: String) {
         val w = workers[id] ?: return
-        if (w.status == NodeStatus.DEAD) return
+        if (w.status == NodeStatus.DEAD || w.isLocal) return
         val now = clock()
         w.status = NodeStatus.DEAD
         deadAt[id] = now
         val orphaned = w.inFlight.toList()
         w.inFlight.clear()
-        orphaned.forEach { assignments.remove(it) }
-        orphaned.asReversed().forEach { pending.addFirst(it) }
-        if (orphaned.isNotEmpty()) recovering[id] = orphaned.toMutableSet()
+        val requeue = orphaned.filter { taskId ->
+            val copies = assignments[taskId]
+            copies?.removeAll { it.node == id }
+            copies.isNullOrEmpty() && taskId !in results
+        }
+        requeue.forEach { assignments.remove(it) }
+        requeue.asReversed().forEach { pending.addFirst(it) }
+        val unfinished = orphaned.filter { it !in results }
+        if (unfinished.isNotEmpty() && job != null) recovering[id] = unfinished.toMutableSet()
         record(CoordinatorEvent.NodeDead(id, now, orphaned.size, reason))
         log("MESH node_dead node=$id reason=$reason reassigned=${orphaned.size}")
         bench("detect_since_last_seen_ms", now - w.lastSeen, "node=$id")
         dispatch()
     }
 
-    private suspend fun sendAssign(node: NodeId, j: TileJob, taskId: Int, attempt: Int) {
-        transport.send(node, codec.encode(Frame(TaskAssign(j.id, taskId, attempt), j.tiles[taskId])))
-    }
+    private suspend fun sendAssign(node: NodeId, j: TileJob, taskId: Int, attempt: Int) =
+        send(node, Frame(TaskAssign(j.id, taskId, attempt), j.tiles[taskId]))
+
+    private suspend fun send(node: NodeId, frame: Frame) = transport.send(node, codec.encode(frame))
 
     private fun record(e: CoordinatorEvent) {
         _events += e
