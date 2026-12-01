@@ -160,3 +160,26 @@ slower, all on one emulator). Every number below is `env=sim`: it describes the 
 Not re-checked this phase: photo analysis on the emulator (no test photos on it; the only changes there are the share bar
 and deleting picked-photo copies). Fractal default detail still needs tuning on real phones (Phase 6).
 
+## Phase 5 — scalability evidence (1 Dec 2026, simulated only: `env=fake`)
+
+`ScalabilityTest` (mesh-core 55/55): coordinator (computes too) + 0–15 workers on FakeNetwork, 96 tasks, links like simulator
+mode (60 ± 30 ms, 700 kB/s per radio, every input leaves through the coordinator's radio, as in Nearby's star). Raw CSV:
+`mesh-core/build/scalability.csv`; chart `docs/img/scalability.svg` (`tools/scalability_chart.py`).
+
+| Phones | Compute-heavy (4 KB, 400 ms) | Balanced (32 KB, 200 ms) | Data-heavy (64 KB, 100 ms) |
+|---|---|---|---|
+| 1 | 38 400 ms (1.00×) | 19 200 ms (1.00×) | 9 600 ms (1.00×) |
+| 2 | 19 313 ms (1.99×) | 9 772 ms (1.96×) | 5 900 ms (1.63×) |
+| 4 | 9 735 ms (3.94×) | 5 028 ms (3.82×) | 4 874 ms (1.97×) |
+| 8 | 4 985 ms (7.70×) | 3 857 ms (4.98×) | 5 217 ms (1.84×) |
+| 12 | 3 403 ms (11.28×) | 3 974 ms (4.83×) | 5 625 ms (1.71×) |
+| 16 | 2 590 ms (14.83×) | 4 041 ms (4.75×) | 5 959 ms (1.61×) |
+
+Reading it: compute-heavy work scales at 91–99 % efficiency up to 16 phones. Balanced work flattens at about 5×: shipping
+96 × 32 KB through one 700 kB/s radio takes about 4.5 s, so that's the floor. Data-heavy work peaks around 4 phones and then
+slips, because extra phones add transfers (and backup copies) without adding usable compute. This is the motivation for
+a cost-aware scheduler (README, limitations).
+
+Failure at scale: 8 phones (compute-heavy), 2 workers silently killed 2 s into the job → correct result in 6 270 ms vs
+4 985 ms healthy (+26 %).
+
