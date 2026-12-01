@@ -128,6 +128,19 @@ class _SetupScreenState extends State<SetupScreen> {
                   icon: const Icon(Icons.memory),
                   label: const Text('Join a mesh (worker)'),
                 ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: () => widget.engine.start(
+                    role: MeshRole.coordinator,
+                    name: _name.text.trim(),
+                    pairingCode: _code.text.trim(),
+                    rounds: int.tryParse(_rounds.text) ?? 300000,
+                    requireApproval: false,
+                    simulated: true,
+                  ),
+                  icon: const Icon(Icons.science_outlined),
+                  label: const Text('Try the simulator (no other phones needed)'),
+                ),
               ],
             ),
     );

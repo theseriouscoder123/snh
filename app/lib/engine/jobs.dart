@@ -74,24 +74,22 @@ class JobFailed extends JobEvent {
   final String message;
 }
 
-/// A stable colour per phone, so "who did what" reads the same on every screen.
-Color phoneColor(String phone) {
-  const palette = [
-    Color(0xFF26A69A), Color(0xFFFF7043), Color(0xFF7E57C2), Color(0xFFFFCA28),
-    Color(0xFF42A5F5), Color(0xFFEC407A), Color(0xFF9CCC65), Color(0xFF8D6E63),
-  ];
-  var h = 0;
-  for (final c in phone.codeUnits) {
-    h = (h * 31 + c) & 0x7fffffff;
-  }
-  return palette[h % palette.length];
-}
+/// A stable colour per phone, so "who did what" reads the same on every screen. Colours are handed out in the order
+/// phones are first seen (a name hash gave two of the first phones the same colour), so up to 8 phones never clash.
+Color phoneColor(String phone) => _phoneColors.putIfAbsent(phone, () => _palette8[_phoneColors.length % _palette8.length]);
 
-/// Fractal pixels: 0 = inside the set (black), otherwise a cyclic colour band. Returns RGBA bytes.
+const _palette8 = [
+  Color(0xFF26A69A), Color(0xFFFF7043), Color(0xFF7E57C2), Color(0xFFFFCA28),
+  Color(0xFF42A5F5), Color(0xFFEC407A), Color(0xFF9CCC65), Color(0xFF8D6E63),
+];
+final Map<String, Color> _phoneColors = {};
+
+/// Fractal pixels: 0 = inside the set (black), 1..255 = log-scaled escape band (see Mandelbrot.bandTable).
+/// Returns RGBA bytes.
 Uint8List fractalRgba(Uint8List pixels) {
   final out = Uint8List(pixels.length * 4);
   for (var i = 0; i < pixels.length; i++) {
-    final c = _palette[pixels[i]];
+    final c = fractalPalette[pixels[i]];
     out[i * 4] = (c >> 16) & 0xff;
     out[i * 4 + 1] = (c >> 8) & 0xff;
     out[i * 4 + 2] = c & 0xff;
@@ -100,9 +98,14 @@ Uint8List fractalRgba(Uint8List pixels) {
   return out;
 }
 
-final List<int> _palette = List<int>.generate(256, (i) {
+/// One smooth gradient (night blue -> teal -> gold -> near white) across the bands, so neighbouring bands get
+/// neighbouring colours. Band 0 (inside the set) is black.
+final List<int> fractalPalette = List<int>.generate(256, (i) {
   if (i == 0) return 0x000000;
-  final c = HSVColor.fromAHSV(1, (i * 7.0) % 360, 0.75, 0.35 + 0.65 * ((i % 32) / 31)).toColor();
+  const stops = [Color(0xFF050A30), Color(0xFF0B3C5D), Color(0xFF1FA59A), Color(0xFFF2C14E), Color(0xFFFFF4E0)];
+  final t = (i - 1) / 254 * (stops.length - 1);
+  final k = t.floor().clamp(0, stops.length - 2);
+  final c = Color.lerp(stops[k], stops[k + 1], t - k)!;
   return c.toARGB32() & 0xffffff;
 });
 
@@ -169,3 +172,59 @@ class PhotoOutcome {
     return labels.any((l) => l.$1.toLowerCase().contains(q)) || text.toLowerCase().contains(q);
   }
 }
+
+/// A finished (or failed) job, for the session's "Recent jobs" list.
+class JobRecord {
+  JobRecord(this.jobId, this.kind, this.total);
+
+  final String jobId;
+  final String kind;
+  final int total;
+  int? ms;
+  Map<String, int> byPhone = const {};
+  String? error;
+}
+
+/// Remembers the last jobs from the event stream. Kept in Dart (UI concern), not in the engine.
+class JobHistory extends ChangeNotifier {
+  JobHistory(Stream<JobEvent> events) {
+    events.listen(_on);
+  }
+
+  final List<JobRecord> _records = [];
+  List<JobRecord> get records => List.unmodifiable(_records.reversed);
+
+  void _on(JobEvent e) {
+    switch (e) {
+      case JobStarted():
+        _records.add(JobRecord(e.jobId, e.kind, e.total));
+        if (_records.length > 10) _records.removeAt(0);
+      case JobDone():
+        final r = _find(e.jobId);
+        if (r == null) return;
+        r
+          ..ms = e.ms
+          ..byPhone = e.byPhone;
+      case JobFailed():
+        _find(e.jobId)?.error = e.message;
+      case TaskDone():
+        return; // too frequent to matter here
+    }
+    notifyListeners();
+  }
+
+  JobRecord? _find(String id) {
+    for (final r in _records) {
+      if (r.jobId == id) return r;
+    }
+    return null;
+  }
+}
+
+/// Human name of a task kind.
+String kindLabel(String kind) => switch (kind) {
+      'mandelbrot' => 'Mesh fractal',
+      'fetch' => 'Shared internet',
+      'label' => 'Photo analysis',
+      _ => 'Hash job',
+    };

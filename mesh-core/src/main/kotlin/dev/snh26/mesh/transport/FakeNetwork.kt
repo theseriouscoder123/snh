@@ -70,15 +70,23 @@ class FakeNetwork(
         return t
     }
 
+    private val peersBeforeKill = mutableMapOf<NodeId, List<NodeId>>()
+
     fun kill(id: NodeId, notifyPeers: Boolean = false) {
         dead += id
         val peers = connections.filter { it.first == id }.map { it.second }
+        peersBeforeKill[id] = peers
         connections.removeAll { it.first == id || it.second == id }
         if (notifyPeers) peers.forEach { nodes[it]?.emit(Disconnected(id)) }
     }
 
+    /**
+     * Bring a killed node back (radio on again). The node itself is told its old connections are gone, like Nearby's
+     * onDisconnected arriving after airplane mode is switched off, so a Worker rediscovers and rejoins on its own.
+     */
     fun revive(id: NodeId) {
         dead -= id
+        peersBeforeKill.remove(id)?.forEach { nodes[id]?.emit(Disconnected(it)) }
     }
 
     /** Nodes in [a] can no longer reach nodes in [b] (and vice versa) until [heal]. */

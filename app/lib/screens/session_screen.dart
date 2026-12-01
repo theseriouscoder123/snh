@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 
+import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
+import '../widgets/common.dart';
+import '../widgets/mesh_view.dart';
 import 'diagnostics_screen.dart';
 import 'fractal_screen.dart';
 import 'gateway_screen.dart';
 import 'photo_screen.dart';
 
-/// A running session: the coordinator sees its workers and runs jobs; a worker shows its contribution.
+/// A running session: the coordinator sees the live mesh, picks a use case and watches the timeline;
+/// a worker shows its join state, contribution and what data it holds.
 class SessionScreen extends StatelessWidget {
   const SessionScreen({super.key, required this.engine, required this.state});
 
@@ -17,7 +21,7 @@ class SessionScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isCoordinator = state.role == MeshRole.coordinator;
-    final idle = state.busy == null;
+    final titleStyle = Theme.of(context).textTheme.titleMedium;
     return Scaffold(
       appBar: AppBar(
         title: Text(isCoordinator ? 'Coordinator · ${state.name}' : 'Worker · ${state.name}'),
@@ -32,66 +36,134 @@ class SessionScreen extends StatelessWidget {
           IconButton(tooltip: 'Leave mesh', icon: const Icon(Icons.logout), onPressed: engine.stop),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (state.busy != null)
-            Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
-          if (isCoordinator) ...[
-            if (state.pairingCode != null)
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.lock),
-                  title: Text('Pairing code ${state.pairingCode}'),
-                  subtitle: Text(state.requireApproval
-                      ? 'Encrypted session · each phone needs your approval'
-                      : 'Encrypted session · phones with the code join automatically'),
-                ),
-              ),
-            for (final p in state.pendingJoins) _JoinRequest(p, engine),
-            Text('Phones in the mesh (${state.workers.length})', style: Theme.of(context).textTheme.titleMedium),
-            if (state.workers.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Text('Waiting for phones to join… open DeviceMesh on them and tap "Join a mesh".'),
-              ),
-            for (final w in state.workers) _WorkerTile(w),
-            const SizedBox(height: 16),
-            Text('Use cases', style: Theme.of(context).textTheme.titleMedium),
-            _UseCase(
-              icon: Icons.auto_awesome,
-              title: 'Mesh fractal',
-              subtitle: 'See the work split across phones, tile by tile',
-              enabled: idle,
-              open: () => FractalScreen(engine: engine),
-            ),
-            _UseCase(
-              icon: Icons.wifi_tethering,
-              title: 'Shared internet',
-              subtitle: 'Phones without internet go online through one that has it',
-              enabled: idle,
-              open: () => GatewayScreen(engine: engine),
-            ),
-            _UseCase(
-              icon: Icons.travel_explore,
-              title: 'Offline photo analysis',
-              subtitle: 'On-device ML across every phone, no internet needed',
-              enabled: idle,
-              open: () => PhotoScreen(engine: engine),
-            ),
-          ] else ...[
-            _WorkerStatusCard(state),
-            ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
-            ListTile(
-              leading: const Icon(Icons.inventory_2_outlined),
-              title: const Text('Mesh data held on this phone'),
-              subtitle: Text(state.heldResults == 0 && state.runningTasks == 0
-                  ? 'Nothing. Results are deleted as soon as the job ends.'
-                  : '${state.heldResults} results (${(state.heldBytes / 1024).toStringAsFixed(1)} KB) · '
-                      '${state.runningTasks} tasks queued. Deleted when the job ends or the coordinator leaves.'),
-            ),
+      body: Column(children: [
+        if (state.simulated) const SimulatedBanner(),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: isCoordinator ? _coordinator(context, titleStyle) : _worker(context),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  List<Widget> _coordinator(BuildContext context, TextStyle? titleStyle) {
+    final idle = state.busy == null;
+    final alive = state.workers.where((w) => w.status == WorkerStatus.alive).toList();
+    final gateways = [for (final w in alive) if (w.hasInternet) w.name];
+    final mlPhones = alive.where((w) => w.kinds.contains('label')).length;
+    return [
+      if (state.busy != null)
+        Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
+      if (state.pairingCode != null && !state.simulated)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.lock),
+            title: Text('Pairing code ${state.pairingCode}'),
+            subtitle: Text(state.requireApproval
+                ? 'Encrypted session · each phone needs your approval'
+                : 'Encrypted session · phones with the code join automatically'),
+          ),
+        ),
+      for (final p in state.pendingJoins) _JoinRequest(p, engine),
+      Text('Live mesh (${state.workers.length} phones)', style: titleStyle),
+      if (state.workers.length <= 1)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text('Waiting for phones to join… open DeviceMesh on them and tap "Join a mesh".'),
+        ),
+      MeshView(workers: state.workers),
+      for (final w in state.workers) _WorkerTile(w, engine: engine, simulated: state.simulated),
+      const SizedBox(height: 16),
+      Text('Use cases', style: titleStyle),
+      _UseCase(
+        icon: Icons.auto_awesome,
+        title: 'Mesh fractal',
+        subtitle: 'See the work split across phones, tile by tile',
+        hint: '${alive.length} phones can render',
+        enabled: idle,
+        open: () => FractalScreen(engine: engine, simulated: state.simulated),
+      ),
+      _UseCase(
+        icon: Icons.wifi_tethering,
+        title: 'Shared internet',
+        subtitle: 'Phones without internet go online through one that has it',
+        hint: gateways.isEmpty ? 'No phone has internet right now: jobs will wait' : 'Internet via ${gateways.join(', ')}',
+        warn: gateways.isEmpty,
+        enabled: idle,
+        open: () => GatewayScreen(engine: engine, simulated: state.simulated),
+      ),
+      _UseCase(
+        icon: Icons.travel_explore,
+        title: 'Offline photo analysis',
+        subtitle: 'On-device ML across every phone, no internet needed',
+        hint: mlPhones == 0 ? 'No phone can run ML Kit right now' : '$mlPhones phones can run ML Kit',
+        warn: mlPhones == 0,
+        enabled: idle,
+        open: () => PhotoScreen(engine: engine, simulated: state.simulated),
+      ),
+      const SizedBox(height: 16),
+      Row(children: [
+        Expanded(child: Text('Timeline', style: titleStyle)),
+        TextButton(
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => TimelineScreen(states: engine.states),
+          )),
+          child: const Text('See all'),
+        ),
+      ]),
+      Card(child: TimelineList(entries: state.timeline, max: 6)),
+      const SizedBox(height: 16),
+      Text('Recent jobs', style: titleStyle),
+      ListenableBuilder(
+        listenable: engine.history,
+        builder: (context, _) {
+          final records = engine.history.records;
+          if (records.isEmpty) return const Padding(padding: EdgeInsets.all(8), child: Text('No jobs yet.'));
+          return Column(children: [for (final r in records) _JobRecordTile(r)]);
+        },
+      ),
+    ];
+  }
+
+  List<Widget> _worker(BuildContext context) => [
+        _WorkerStatusCard(state),
+        ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
+        ListTile(
+          leading: const Icon(Icons.inventory_2_outlined),
+          title: const Text('Mesh data held on this phone'),
+          subtitle: Text(state.heldResults == 0 && state.runningTasks == 0
+              ? 'Nothing. Results are deleted as soon as the job ends.'
+              : '${state.heldResults} results (${(state.heldBytes / 1024).toStringAsFixed(1)} KB) · '
+                  '${state.runningTasks} tasks queued. Deleted when the job ends or the coordinator leaves.'),
+        ),
+      ];
+}
+
+class _JobRecordTile extends StatelessWidget {
+  const _JobRecordTile(this.r);
+
+  final JobRecord r;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = r.error != null
+        ? 'Failed: ${r.error}'
+        : r.ms == null
+            ? 'Running…'
+            : '${r.total} tasks in ${(r.ms! / 1000).toStringAsFixed(1)} s';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(kindLabel(r.kind), style: Theme.of(context).textTheme.titleSmall),
+          Text(status),
+          if (r.byPhone.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            PhoneShareBar(counts: r.byPhone, total: r.total),
           ],
-        ],
+        ]),
       ),
     );
   }
@@ -166,47 +238,74 @@ class _WorkerStatusCard extends StatelessWidget {
 }
 
 class _WorkerTile extends StatelessWidget {
-  const _WorkerTile(this.w);
+  const _WorkerTile(this.w, {required this.engine, required this.simulated});
 
   final WorkerInfo w;
+  final MeshEngine engine;
+  final bool simulated;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final (color, label) = switch (w.status) {
-      WorkerStatus.alive => (Colors.green, 'alive'),
-      WorkerStatus.suspect => (Colors.orange, 'suspect'),
-      WorkerStatus.dead => (scheme.error, 'dead'),
-    };
+    final color = statusColor(w.status, scheme);
+    final canToggle = simulated && !w.isLocal;
+    final dead = w.status == WorkerStatus.dead;
     return Card(
       child: ListTile(
-        leading: Icon(Icons.smartphone, color: color),
+        leading: CircleAvatar(backgroundColor: phoneColor(w.name), child: const Icon(Icons.smartphone, color: Colors.white)),
         title: Text(w.isLocal ? '${w.name} (this phone)' : w.name),
         subtitle: Text('${w.cores} cores · battery ${w.battery}%${w.charging ? ' ⚡' : ''} · '
             'in flight ${w.inFlight} · done ${w.completed}'
-            '${w.avgTaskMs != null ? ' · ${w.avgTaskMs} ms/task' : ''}'),
-        trailing: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+            '${w.avgTaskMs != null ? ' · ${w.avgTaskMs} ms/task' : ''}'
+            '${w.hasInternet ? ' · internet' : ''}'),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text(w.status.name, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+          if (canToggle)
+            IconButton(
+              tooltip: dead ? 'Switch back on' : 'Switch off (simulated airplane mode)',
+              icon: Icon(dead ? Icons.power_settings_new : Icons.airplanemode_active),
+              onPressed: () => dead ? engine.simRevive(w.name) : engine.simKill(w.name),
+            ),
+        ]),
       ),
     );
   }
 }
 
 class _UseCase extends StatelessWidget {
-  const _UseCase({required this.icon, required this.title, required this.subtitle, required this.enabled, required this.open});
+  const _UseCase({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.hint,
+    required this.enabled,
+    required this.open,
+    this.warn = false,
+  });
 
   final IconData icon;
   final String title;
   final String subtitle;
+
+  /// Live capability hint, e.g. "Internet via Pixel8".
+  final String hint;
+  final bool warn;
   final bool enabled;
   final Widget Function() open;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Card(
       child: ListTile(
-        leading: Icon(icon),
+        leading: CircleAvatar(backgroundColor: scheme.primaryContainer, child: Icon(icon, color: scheme.onPrimaryContainer)),
         title: Text(title),
-        subtitle: Text(subtitle),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(subtitle),
+          const SizedBox(height: 2),
+          Text(hint, style: TextStyle(color: warn ? Colors.orange.shade800 : scheme.primary, fontSize: 12)),
+        ]),
+        isThreeLine: true,
         trailing: const Icon(Icons.chevron_right),
         enabled: enabled,
         onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => open())),

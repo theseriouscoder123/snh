@@ -6,14 +6,16 @@ import 'package:image_picker/image_picker.dart';
 
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
+import '../widgets/common.dart';
 
 /// Use case E (hero): offline photo analysis. Photos are labelled and their text is read by on-device ML Kit on
 /// whichever phones the scheduler picks. Nothing goes to the internet. The album is searchable and every photo shows
 /// which phone analysed it.
 class PhotoScreen extends StatefulWidget {
-  const PhotoScreen({super.key, required this.engine});
+  const PhotoScreen({super.key, required this.engine, this.simulated = false});
 
   final MeshEngine engine;
+  final bool simulated;
 
   @override
   State<PhotoScreen> createState() => _PhotoScreenState();
@@ -81,6 +83,15 @@ class _PhotoScreenState extends State<PhotoScreen> {
     }
   }
 
+  /// Photos analysed per phone, for the share bar.
+  Map<String, int> _counts() {
+    final c = <String, int>{};
+    for (final p in _photos) {
+      if (p.phone != null) c[p.phone!] = (c[p.phone!] ?? 0) + 1;
+    }
+    return c;
+  }
+
   void _replacePhotos(List<_Photo> fresh) {
     _deleteCopies(_photos.where((p) => p.outcome != null));
     setState(() => _photos = [..._photos.where((p) => p.outcome == null), ...fresh]);
@@ -114,7 +125,10 @@ class _PhotoScreenState extends State<PhotoScreen> {
     final running = _jobId != null && _ms == null && _error == null && done < _photos.length;
     final visible = _photos.where((p) => p.outcome == null || p.outcome!.matches(_search.text)).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Offline photo analysis')),
+      appBar: AppBar(
+        title: const Text('Offline photo analysis'),
+        bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
+      ),
       body: CustomScrollView(
         slivers: [
           SliverPadding(
@@ -133,7 +147,8 @@ class _PhotoScreenState extends State<PhotoScreen> {
                 ),
               ]),
               const SizedBox(height: 8),
-              if (running) LinearProgressIndicator(value: _photos.isEmpty ? null : done / _photos.length),
+              if (_jobId != null && _photos.isNotEmpty)
+                PhoneShareBar(counts: _counts(), total: _photos.length),
               if (_ms != null) Text('Analysed $done photos in ${(_ms! / 1000).toStringAsFixed(1)} s'),
               if (_error != null) Text('Failed: $_error', style: TextStyle(color: Theme.of(context).colorScheme.error)),
               const SizedBox(height: 8),

@@ -64,6 +64,14 @@ class UseCaseTest {
         assertTrue(ws.count { it.tasksExecuted > 0 } >= 2, "tiles should be spread over several phones")
     }
 
+    @Test
+    fun colourBandsAreMonotonicAndUseTheWholeRange() {
+        val bands = Mandelbrot.bandTable(2_000).map { it.toInt() and 0xff }
+        assertEquals(1, bands.first())
+        assertTrue(bands.last() >= 254)
+        assertTrue(bands.zipWithNext().all { (a, b) -> b >= a }, "more iterations never maps to an earlier colour")
+    }
+
     // ---------- Capability negotiation ----------
 
     @Test

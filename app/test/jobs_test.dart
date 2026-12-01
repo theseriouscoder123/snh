@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:devicemesh/engine/jobs.dart';
@@ -59,5 +60,31 @@ void main() {
     expect(o.matches('GATE'), isTrue);
     expect(o.matches('cat'), isFalse);
     expect(o.matches(''), isTrue);
+  });
+
+  test('fractal palette is smooth: neighbouring bands get neighbouring colours', () {
+    int ch(int c, int shift) => (c >> shift) & 0xff;
+    for (var i = 1; i < 255; i++) {
+      final a = fractalPalette[i], b = fractalPalette[i + 1];
+      for (final s in [0, 8, 16]) {
+        expect((ch(a, s) - ch(b, s)).abs(), lessThanOrEqualTo(8), reason: 'band $i -> ${i + 1}');
+      }
+    }
+  });
+
+  test('job history records start, finish and per-phone counts, newest first', () async {
+    final events = StreamController<JobEvent>();
+    final h = JobHistory(events.stream);
+    events
+      ..add(const JobStarted('a', 'mandelbrot', 64))
+      ..add(const JobDone('a', 'mandelbrot', 1200, {'Pixel8': 40, 'A31': 24}))
+      ..add(const JobStarted('b', 'label', 3))
+      ..add(const JobFailed('b', 'no phone'));
+    await Future<void>.delayed(Duration.zero);
+    expect(h.records.map((r) => r.jobId), ['b', 'a']);
+    expect(h.records.last.ms, 1200);
+    expect(h.records.last.byPhone['A31'], 24);
+    expect(h.records.first.error, 'no phone');
+    await events.close();
   });
 }

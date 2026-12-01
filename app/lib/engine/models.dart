@@ -55,6 +55,24 @@ class WorkerInfo {
 
 enum MeshRole { coordinator, worker }
 
+/// One line of the coordinator's event timeline (joins, suspects, deaths, migrations, backups, jobs).
+class TimelineEntry {
+  const TimelineEntry({required this.seconds, required this.type, required this.text});
+
+  /// Seconds since the session started.
+  final double seconds;
+
+  /// join | info | warn | error | done | job
+  final String type;
+  final String text;
+
+  factory TimelineEntry.fromJson(Map<String, dynamic> j) => TimelineEntry(
+        seconds: (j['t'] as num?)?.toDouble() ?? 0,
+        type: j['type'] as String? ?? 'info',
+        text: j['text'] as String? ?? '',
+      );
+}
+
 /// A phone that has the right pairing code and is waiting for the coordinator's user to approve it.
 class PendingJoin {
   const PendingJoin({required this.id, required this.name, required this.verifyCode, required this.cores});
@@ -98,6 +116,9 @@ class MeshState {
     this.log = const [],
     this.pendingJoins = const [],
     this.pairingCode,
+    this.simulated = false,
+    this.env = 'real',
+    this.timeline = const [],
     this.requireApproval = false,
     this.workerState,
     this.verifyCode,
@@ -124,6 +145,13 @@ class MeshState {
 
   /// Coordinator only: the code other phones must type, and whether each join needs a tap.
   final String? pairingCode;
+
+  /// Simulator mode: the other phones and the links are simulated on this device. Must be labelled in the UI.
+  final bool simulated;
+
+  /// real | emulator | sim. Same label as the BENCH lines.
+  final String env;
+  final List<TimelineEntry> timeline;
   final bool requireApproval;
 
   /// Worker only: join progress, the code to compare with the coordinator, and why joining failed.
@@ -153,6 +181,11 @@ class MeshState {
             PendingJoin.fromJson(Map<String, dynamic>.from(p as Map)),
         ],
         pairingCode: j['pairingCode'] as String?,
+        simulated: j['simulated'] as bool? ?? false,
+        env: j['env'] as String? ?? 'real',
+        timeline: [
+          for (final t in (j['timeline'] as List? ?? const [])) TimelineEntry.fromJson(Map<String, dynamic>.from(t as Map)),
+        ],
         requireApproval: j['requireApproval'] as bool? ?? false,
         workerState: _joinState(j['workerState'] as String?),
         verifyCode: j['verifyCode'] as String?,

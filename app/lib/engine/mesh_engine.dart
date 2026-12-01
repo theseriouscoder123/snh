@@ -42,6 +42,7 @@ class MeshEngine {
     required String pairingCode,
     required int rounds,
     bool requireApproval = true,
+    bool simulated = false,
   }) =>
       _methods.invokeMethod('start', {
         'role': role.name.toUpperCase(),
@@ -49,6 +50,7 @@ class MeshEngine {
         'pairingCode': pairingCode,
         'rounds': rounds,
         'requireApproval': requireApproval,
+        'simulated': simulated,
       });
 
   Future<void> stop() => _methods.invokeMethod('stop');
@@ -56,6 +58,13 @@ class MeshEngine {
   /// Coordinator: let a waiting phone in, or turn it away.
   Future<void> approve(String id) => _methods.invokeMethod('approve', {'id': id});
   Future<void> deny(String id) => _methods.invokeMethod('deny', {'id': id});
+
+  /// Simulator mode: switch a simulated phone off (like airplane mode) or back on.
+  Future<void> simKill(String name) => _methods.invokeMethod('simKill', {'name': name});
+  Future<void> simRevive(String name) => _methods.invokeMethod('simRevive', {'name': name});
+
+  /// Finished jobs this session (for the "Recent jobs" list). Starts listening as soon as the engine exists.
+  late final JobHistory history = JobHistory(jobs);
   Future<void> meshJob() => _methods.invokeMethod('meshJob');
   Future<void> localJob() => _methods.invokeMethod('localJob');
   Future<void> rttTest() => _methods.invokeMethod('rttTest');

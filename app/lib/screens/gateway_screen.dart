@@ -4,14 +4,16 @@ import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
+import '../widgets/common.dart';
 import '../engine/models.dart';
 
 /// Use case B: phones without internet use the one phone that has it. Only phones that currently advertise internet
 /// (capability 'fetch') receive these tasks, and only allow-listed HTTPS hosts can be reached.
 class GatewayScreen extends StatefulWidget {
-  const GatewayScreen({super.key, required this.engine});
+  const GatewayScreen({super.key, required this.engine, this.simulated = false});
 
   final MeshEngine engine;
+  final bool simulated;
 
   @override
   State<GatewayScreen> createState() => _GatewayScreenState();
@@ -95,7 +97,10 @@ class _GatewayScreenState extends State<GatewayScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Shared internet')),
+      appBar: AppBar(
+        title: const Text('Shared internet'),
+        bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
+      ),
       body: StreamBuilder<MeshState>(
         stream: widget.engine.states,
         builder: (context, snap) {
@@ -128,6 +133,13 @@ class _GatewayScreenState extends State<GatewayScreen> {
               const SizedBox(height: 12),
               if (_error != null) Text('Failed: $_error', style: TextStyle(color: Theme.of(context).colorScheme.error)),
               if (_ms != null) Text('All answered in $_ms ms'),
+              if (_rows.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                PhoneShareBar(counts: {
+                  for (final r in _rows.where((r) => r.phone != null))
+                    r.phone!: _rows.where((x) => x.phone == r.phone).length,
+                }, total: _rows.length),
+              ],
               for (final r in _rows) _ResultTile(r),
               const SizedBox(height: 16),
               Text('Weather data by Open-Meteo.com (CC BY 4.0)', style: Theme.of(context).textTheme.bodySmall),

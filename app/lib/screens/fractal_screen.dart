@@ -5,13 +5,15 @@ import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
+import '../widgets/common.dart';
 
 /// Use case A: a Mandelbrot image rendered tile-by-tile across the mesh. Each tile is outlined in the colour of the
 /// phone that rendered it, so partitioning and migration are visible at a glance.
 class FractalScreen extends StatefulWidget {
-  const FractalScreen({super.key, required this.engine});
+  const FractalScreen({super.key, required this.engine, this.simulated = false});
 
   final MeshEngine engine;
+  final bool simulated;
 
   @override
   State<FractalScreen> createState() => _FractalScreenState();
@@ -87,7 +89,10 @@ class _FractalScreenState extends State<FractalScreen> {
     }
     final running = _jobId != null && _ms == null && _error == null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Mesh fractal')),
+      appBar: AppBar(
+        title: const Text('Mesh fractal'),
+        bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -105,7 +110,6 @@ class _FractalScreenState extends State<FractalScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          if (_total > 0) LinearProgressIndicator(value: _tiles.length / _total),
           const SizedBox(height: 8),
           Text(_error != null
               ? 'Failed: $_error'
@@ -114,13 +118,10 @@ class _FractalScreenState extends State<FractalScreen> {
                   : running
                       ? 'Rendering… ${_tiles.length}/$_total tiles'
                       : 'Ready'),
-          Wrap(spacing: 8, children: [
-            for (final e in counts.entries)
-              Chip(
-                avatar: CircleAvatar(backgroundColor: phoneColor(e.key)),
-                label: Text('${e.key}: ${e.value}'),
-              ),
-          ]),
+          if (_total > 0) ...[
+            const SizedBox(height: 6),
+            PhoneShareBar(counts: counts, total: _total),
+          ],
           const SizedBox(height: 8),
           Row(children: [
             const Text('Grid'),

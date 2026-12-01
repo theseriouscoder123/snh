@@ -4,6 +4,24 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-009 — Simulator mode inside the app, always labelled; log-scaled fractal colours
+**Date:** 1 Dec 2026
+**Decision:**
+- "Try the simulator" starts a coordinator whose transport is the in-process FakeNetwork, with 3 simulated phones
+  (Sim-Fast 1×, Sim-Mid 1.5×, Sim-Slow 4× slower; only Sim-Fast has "internet"). Tasks really run on this phone's CPU;
+  `SlowedExecutor` stretches each simulated phone's time by its factor, and links get latency/bandwidth in the range the
+  spike measured. Each simulated phone has an airplane-mode button (silent kill, then revive and rejoin).
+- Every simulator screen shows an amber **SIMULATED** banner and every BENCH line says `env=sim`. Emulator runs say
+  `env=emulator`, and only real phones say `env=real`.
+- The coordinator screen shows a live mesh view, a plain-language event timeline built from Coordinator events, use-case
+  cards with live capability hints, and recent jobs with a per-phone share bar.
+- Fractal pixels encode a log-scaled escape band (StrictMath, so it's bit-identical on every phone) instead of `n mod 255`,
+  and the app maps bands to one smooth gradient.
+**Why:** Judging is likely remote, and the UI must be demonstrable and testable without 3 phones in hand. The same
+Coordinator/Worker code runs in both modes, so the simulator also shows failure handling on demand. Labelling is
+non-negotiable under the rules (no passing simulated results off as measured).
+**Trade-off:** Simulated phones share one CPU, so their timings are illustrative only. The timeline keeps the last 80 lines.
+
 ## D-008 — Security: per-link AES-GCM from a pairing code, approval of joiners, data minimisation, adaptive detector
 **Date:** 1 Dec 2026
 **Decision:**

@@ -26,6 +26,20 @@ class SimulatedCostExecutor(private val costMs: Long, private val inner: TaskExe
     }
 }
 
+/**
+ * Simulator mode: runs the real executor, then waits so the task takes [factor] x as long, like a slower phone.
+ * (A 4x-slower phone = factor 4.0.) Results are real; only the timing is simulated.
+ */
+class SlowedExecutor(private val factor: Double, private val clock: () -> Long, private val inner: TaskExecutor) : TaskExecutor {
+    override suspend fun execute(input: ByteArray): ByteArray {
+        val t0 = clock()
+        val out = inner.execute(input)
+        val extra = ((clock() - t0) * (factor - 1)).toLong()
+        if (extra > 0) delay(extra)
+        return out
+    }
+}
+
 /** A clearly parallel job: split the input into tiles, process each independently, then combine in order. */
 class TileJob(val id: String, input: ByteArray, tileCount: Int) {
     val tiles: List<ByteArray>

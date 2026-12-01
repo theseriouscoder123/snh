@@ -130,3 +130,33 @@ Emulator check (release build, coordinator alone): app starts with a random pair
 coordinator screen shows "Encrypted session"; a 64-tile fractal job still completes. Worker-side approval and encryption
 over Nearby need two real phones (Phase 6).
 
+## Phase 4 — Flutter UX + simulator mode (1 Dec 2026)
+
+Tests: mesh-core 53/53 (adds kill → DEAD → revive → rejoin and works again, `SlowedExecutor`, monotonic colour bands);
+Dart 15/15 (adds smooth palette, job history, share-bar layout widget test).
+
+**Emulator walkthrough** (release x86_64 build, simulator mode = coordinator + Sim-Fast 1×, Sim-Mid 1.5×, Sim-Slow 4×
+slower, all on one emulator). Every number below is `env=sim`: it describes the simulator, **not** real phones.
+
+| Check | What happened |
+|---|---|
+| Simulator start | 3 simulated phones joined through the encrypted OFFER/JOIN handshake within ~2 s; SIMULATED banner on every screen |
+| Fractal, 8×8 | 64 tiles split coordinator 35 / Sim-Mid 13 / Sim-Fast 12 / Sim-Slow 4 (slowest phone got fewest); share bar and tile outlines agree |
+| Shared internet | Real Open-Meteo weather for 4 cities, all 4 requests via Sim-Fast (the only "internet" phone; the coordinator hides its own) |
+| Switch off Sim-Fast (idle) | DEAD 5.0 s after last heard; switched back on → rejoined automatically (`node_back`) |
+| Switch off Sim-Mid mid-job (hash job, 24 tiles) | DEAD 5.0 s after last heard, 2 tasks moved, "All work from Sim-Mid recovered", correct result; the timeline told the story in plain language |
+| Recent jobs | Each job listed with time and a per-phone share bar |
+
+**What fought back**
+- `JobHistory` subscribed to the platform channel in `main()` before Flutter's binding existed (crash in release, list
+  stayed empty) → `WidgetsFlutterBinding.ensureInitialized()` first, plus a unit test.
+- The share bar rendered 0 px tall (a `ColoredBox` without a child has no height in a Row) → stretch; caught by a widget test.
+- Mesh view labels overlapped and two phones hashed to the same colour → elliptical layout; colours assigned in first-seen order.
+- The simulated network can reorder messages, so a heartbeat sometimes overtook its JOIN and showed up as a red
+  "Rejected" line. It's now dropped quietly (Nearby keeps messages in order on real phones anyway).
+- The emulator repeatedly ran out of install space (79 MB APK, ~450 MB free) and System UI froze after reboots; a reboot
+  before installing fixed it. Only our own app was uninstalled/reinstalled.
+
+Not re-checked this phase: photo analysis on the emulator (no test photos on it; the only changes there are the share bar
+and deleting picked-photo copies). Fractal default detail still needs tuning on real phones (Phase 6).
+

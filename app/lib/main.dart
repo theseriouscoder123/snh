@@ -6,7 +6,11 @@ import 'screens/session_screen.dart';
 import 'screens/setup_screen.dart';
 
 void main() {
-  runApp(DeviceMeshApp(engine: MeshEngine()));
+  // Needed before main() touches a platform channel (JobHistory starts listening right away).
+  WidgetsFlutterBinding.ensureInitialized();
+  final engine = MeshEngine();
+  engine.history; // start recording jobs from app start
+  runApp(DeviceMeshApp(engine: engine));
 }
 
 class DeviceMeshApp extends StatelessWidget {

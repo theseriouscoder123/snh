@@ -277,7 +277,11 @@ class Coordinator(
             when (bytes[0]) {
                 Wire.JOIN -> onJoin(from, pl, Wire.parseJoin(bytes))
                 Wire.DATA -> {
-                    val l = pl.link ?: throw SecurityException("data before handshake")
+                    val l = pl.link ?: run {
+                        // A heartbeat that overtook its JOIN (links may reorder). Not an attack: drop it quietly.
+                        log("MESH early_frame peer=$from")
+                        return
+                    }
                     onFrame(from, FrameCodec.decode(l.open(Wire.body(bytes))))
                 }
                 else -> throw SecurityException("unexpected wire type ${bytes[0]}")
@@ -311,7 +315,8 @@ class Coordinator(
     }
 
     private suspend fun onHello(from: NodeId, m: Hello) {
-        if (workers[from] != null) return register(from, m.caps, m.node) // already admitted (repeated JOIN)
+        // Already admitted and alive: just a repeated JOIN. A DEAD entry coming back goes through admission again.
+        if (workers[from]?.status?.let { it != NodeStatus.DEAD } == true) return register(from, m.caps, m.node)
         val code = links[from]?.link?.verifyCode ?: return
         if (config.requireApproval && m.node !in approvedNames) {
             if (from !in pendingJoins) {

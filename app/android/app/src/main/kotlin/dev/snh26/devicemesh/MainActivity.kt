@@ -67,12 +67,15 @@ class MainActivity : FlutterActivity() {
                     MeshEngine.start(
                         role, call.argument("name")!!, call.argument("pairingCode")!!, call.argument("rounds")!!,
                         call.argument<Boolean>("requireApproval") ?: true,
+                        simulated = call.argument<Boolean>("simulated") ?: false,
                     )
                     result.success(null)
                 }
                 "stop" -> { MeshEngine.stop(); result.success(null) }
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
                 "deny" -> { MeshEngine.deny(call.argument("id")!!); result.success(null) }
+                "simKill" -> { MeshEngine.simKill(call.argument("name")!!); result.success(null) }
+                "simRevive" -> { MeshEngine.simRevive(call.argument("name")!!); result.success(null) }
                 "meshJob" -> { MeshEngine.meshJob(); result.success(null) }
                 "localJob" -> { MeshEngine.localJob(); result.success(null) }
                 "rttTest" -> { MeshEngine.rttTest(); result.success(null) }

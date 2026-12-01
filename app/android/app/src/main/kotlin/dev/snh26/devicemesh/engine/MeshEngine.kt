@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.snh26.mesh.Coordinator
+import dev.snh26.mesh.CoordinatorEvent
 import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
@@ -19,11 +20,15 @@ import dev.snh26.mesh.job.GatewayRequest
 import dev.snh26.mesh.job.Mandelbrot
 import dev.snh26.mesh.job.MeshJob
 import dev.snh26.mesh.job.PhotoAnalysis
+import dev.snh26.mesh.job.SlowedExecutor
+import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.security.MeshSecret
+import dev.snh26.mesh.transport.FakeNetwork
 import dev.snh26.mesh.transport.NodeId
+import dev.snh26.mesh.transport.Transport
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +58,14 @@ object MeshEngine {
 
     private lateinit var app: Context
     private var transport: NearbyTransport? = null
+    /** Simulator mode only: the in-process network the simulated phones live on. */
+    private var simNet: FakeNetwork? = null
+    private var simWorkers: List<Worker> = emptyList()
+    /** "real" on a phone, "emulator" on an emulator, "sim" in simulator mode. Every BENCH line carries it. */
+    private var env = "real"
+    private var sessionStart = 0L
+    private val timeline = ArrayDeque<JSONObject>()
+    private var eventsSeen = 0
     private var coordinator: Coordinator? = null
     private var worker: Worker? = null
     private var role: Role? = null
@@ -87,7 +100,10 @@ object MeshEngine {
     }
 
     private fun bench(metric: String, value: Long, extra: String = "") =
-        log("BENCH spike=mesh env=real dev=$deviceName metric=$metric value=$value $extra".trim())
+        log("BENCH spike=mesh env=$env dev=$deviceName metric=$metric value=$value $extra".trim())
+
+    private fun isEmulator() = android.os.Build.HARDWARE.let { it == "ranchu" || it == "goldfish" } ||
+        android.os.Build.FINGERPRINT.contains("generic")
 
     private fun capabilities(): Capabilities {
         val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
@@ -107,38 +123,94 @@ object MeshEngine {
     }
 
 
-    fun start(role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean) {
+    /**
+     * [simulated] = simulator mode (coordinator only): instead of Nearby, the coordinator and [simPhones] simulated phones
+     * run on an in-process FakeNetwork. Tasks really execute (on this phone's CPU); simulated phones are made slower
+     * with SlowedExecutor and the links get latency/bandwidth similar to what the spike measured. Labelled SIMULATED in
+     * the UI and env=sim in every BENCH line, so its numbers can never be mistaken for real measurements.
+     */
+    fun start(role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean, simulated: Boolean = false) {
         if (this.role != null) return
         this.role = role
         deviceName = name
         this.rounds = rounds
         this.pairingCode = pairingCode
-        this.requireApproval = requireApproval
-        val t = NearbyTransport(app, name, ::log)
+        this.requireApproval = requireApproval && !simulated
+        env = when {
+            simulated -> "sim"
+            isEmulator() -> "emulator"
+            else -> "real"
+        }
+        sessionStart = clock()
+        eventsSeen = 0
+        synchronized(timeline) { timeline.clear() }
         val secret = MeshSecret(pairingCode)
-        val config = MeshConfig(requireApproval = requireApproval)
-        transport = t
+        val config = MeshConfig(requireApproval = this.requireApproval)
         val ex = Executors(app, rounds)
         executors = ex
         ContextCompat.startForegroundService(app, Intent(app, MeshService::class.java))
-        log("SETUP role=$role name=$name rounds=$rounds approval=$requireApproval")
+        log("SETUP role=$role name=$name rounds=$rounds approval=${this.requireApproval} env=$env")
+        note("info", if (simulated) "Simulator started: $SIM_PHONES simulated phones" else "Session started as ${role.name.lowercase()}")
         scope.launch {
+            val t: Transport = if (simulated) {
+                // Links similar to the spike's measured real ones (RTT ~100-170 ms, 0.4-1.4 MB/s).
+                val net = FakeNetwork(scope, ::clock, FakeNetwork.Config(latencyMeanMs = 60, latencyJitterMs = 30, bytesPerSecond = 700_000))
+                simNet = net
+                net.node(name)
+            } else {
+                NearbyTransport(app, name, ::log).also { transport = it }
+            }
             when (role) {
                 // The coordinator phone computes too (Phase 1): it's often the fastest phone in the room.
                 Role.COORDINATOR -> coordinator = Coordinator(
-                    t, scope, secret, config, ::clock, "real", ::log,
-                    local = LocalCompute(::capabilities, ex.byKind), localName = name,
+                    t, scope, secret, config, ::clock, env, ::log,
+                    // In the simulator the coordinator pretends to be offline, so shared internet visibly goes
+                    // through a simulated phone (which really uses this phone's connection).
+                    local = LocalCompute(
+                        if (simulated) ({ capabilities().let { c -> c.copy(kinds = c.kinds - TaskKinds.FETCH) } }) else ::capabilities,
+                        ex.byKind,
+                    ),
+                    localName = name,
                     onTaskDone = ::onTaskDone,
                 ).also { it.start() }
                 Role.WORKER -> worker = Worker(t, scope, secret, ::capabilities, ex.byKind, config, ::log).also { it.start() }
             }
+            simNet?.let { net -> simWorkers = startSimPhones(net, secret, config, ex) }
         }
+    }
+
+    /** Simulated phones: same executors, slowed down by a factor; one of them has "internet" (if this phone does). */
+    private fun startSimPhones(net: FakeNetwork, secret: MeshSecret, config: MeshConfig, ex: Executors): List<Worker> =
+        SIM_SPECS.map { spec ->
+            val executors: Map<String, TaskExecutor> = ex.byKind.mapValues { (_, e) -> SlowedExecutor(spec.slowdown, ::clock, e) }
+            val caps = {
+                val kinds = ex.kinds().filter { it != TaskKinds.FETCH || spec.internet }
+                Capabilities(spec.cores, spec.ramMb, hasCamera = true, hasMic = true, batteryPct = spec.battery,
+                    charging = false, netType = "sim", kinds = kinds)
+            }
+            Worker(net.node(spec.name), scope, secret, caps, executors, config, { log("SIM ${spec.name}: $it") }, ::clock)
+                .also { it.start() }
+        }
+
+    /** Simulator: switch a simulated phone's radio off (silently, like airplane mode) or back on. */
+    fun simKill(name: String) = scope.launch {
+        val net = simNet ?: return@launch
+        net.kill(NodeId(name))
+        note("error", "You switched off $name (simulated airplane mode)")
+    }
+
+    fun simRevive(name: String) = scope.launch {
+        val net = simNet ?: return@launch
+        net.revive(NodeId(name))
+        note("info", "You switched $name back on")
     }
 
     fun stop() {
         scope.coroutineContext.cancelChildren() // ends heartbeats, event collection and any running action
         transport?.stop()
         transport = null
+        simNet = null
+        simWorkers = emptyList()
         coordinator = null
         worker = null
         executors = null
@@ -151,6 +223,16 @@ object MeshEngine {
     /** The coordinator's user approved / declined a phone that asked to join (see MeshConfig.requireApproval). */
     fun approve(id: String) = scope.launch { coordinator?.approve(NodeId(id)) }
     fun deny(id: String) = scope.launch { coordinator?.deny(NodeId(id)) }
+
+    private class SimSpec(val name: String, val slowdown: Double, val cores: Int, val ramMb: Long, val battery: Int, val internet: Boolean)
+
+    // Speeds mirror the spike's phones: one about as fast as the coordinator, one 1.5x and one 4x slower.
+    private val SIM_SPECS = listOf(
+        SimSpec("Sim-Fast", 1.0, 8, 8192, 82, internet = true),
+        SimSpec("Sim-Mid", 1.5, 8, 4096, 64, internet = false),
+        SimSpec("Sim-Slow", 4.0, 8, 4096, 41, internet = false),
+    )
+    private val SIM_PHONES get() = SIM_SPECS.size
 
     private fun action(label: String, block: suspend Coordinator.() -> Unit) {
         val c = coordinator ?: return
@@ -243,6 +325,7 @@ object MeshEngine {
     private fun runUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) =
         action(label) {
             currentKind = job.kind
+            note("job", "Started ${kindLabel(job.kind)}: ${job.inputs.size} tasks")
             emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size) + meta)
             val t0 = clock()
             try {
@@ -250,6 +333,7 @@ object MeshEngine {
                 val ms = clock() - t0
                 bench("${job.kind}_job_ms", ms, "tasks=${job.inputs.size} phones=${aliveIds().size}")
                 onDone(results, ms)
+                note("done", "${kindLabel(job.kind).replaceFirstChar { it.uppercase() }} finished in ${"%.1f".format(ms / 1000.0)} s")
                 emit(mapOf("type" to "done", "jobId" to job.id, "kind" to job.kind, "ms" to ms,
                     "byPhone" to tasksCompletedBy().mapKeys { nameOf(it.key) }))
             } catch (e: Exception) {
@@ -318,6 +402,10 @@ object MeshEngine {
                     .put("kinds", JSONArray(w.caps.kinds))
             )
         }
+        coordinator?.let { c -> // turn new coordinator events into timeline lines
+            val evs = c.events
+            while (eventsSeen < evs.size) describe(c, evs[eventsSeen++])?.let { (type, text) -> note(type, text, evs[eventsSeen - 1].at) }
+        }
         val pending = JSONArray()
         coordinator?.pendingJoins()?.forEach { p ->
             pending.put(JSONObject().put("id", p.id.v).put("name", p.name).put("verifyCode", p.verifyCode).put("cores", p.caps.cpuCores))
@@ -331,6 +419,9 @@ object MeshEngine {
             .put("connected", worker?.connectedTo != null)
             .put("tasksExecuted", worker?.tasksExecuted ?: 0)
             .put("workers", workers)
+            .put("simulated", simNet != null)
+            .put("env", env)
+            .put("timeline", synchronized(timeline) { JSONArray(timeline.toList()) })
             .put("pendingJoins", pending)
             .put("pairingCode", if (role == Role.COORDINATOR) pairingCode else JSONObject.NULL)
             .put("requireApproval", requireApproval)
@@ -342,6 +433,39 @@ object MeshEngine {
             .put("runningTasks", held?.running ?: 0)
             .put("log", log)
             .toString()
+    }
+
+    // ---------------- Timeline ----------------
+
+    private fun note(type: String, text: String, at: Long = clock()) {
+        val line = JSONObject().put("t", (at - sessionStart) / 1000.0).put("type", type).put("text", text)
+        synchronized(timeline) {
+            timeline.addLast(line)
+            while (timeline.size > 80) timeline.removeFirst()
+        }
+    }
+
+    private fun kindLabel(kind: String) = when (kind) {
+        TaskKinds.MANDELBROT -> "fractal"
+        TaskKinds.FETCH -> "shared internet"
+        TaskKinds.LABEL -> "photo analysis"
+        else -> "hash job"
+    }
+
+    /** Plain-language line for the timeline: (type, text). Types drive the icon/colour in Flutter. */
+    private fun describe(c: Coordinator, e: CoordinatorEvent): Pair<String, String>? = when (e) {
+        is CoordinatorEvent.WorkerJoined -> "join" to "${c.nameOf(e.node)} joined the mesh"
+        is CoordinatorEvent.JoinRequested -> "join" to "${e.name} asks to join (code ${e.verifyCode})"
+        is CoordinatorEvent.JoinDenied -> "warn" to "${c.nameOf(e.node)} was denied"
+        is CoordinatorEvent.NodeSuspect -> "warn" to "${c.nameOf(e.node)} went quiet: suspect"
+        is CoordinatorEvent.NodeDead -> "error" to "${c.nameOf(e.node)} declared dead; ${e.reassigned} task(s) moved to other phones"
+        is CoordinatorEvent.RecoveryComplete -> "done" to "All work from ${c.nameOf(e.node)} recovered"
+        is CoordinatorEvent.TaskRetried -> "warn" to "Task ${e.taskId} re-sent to ${c.nameOf(e.node)} (attempt ${e.attempt})"
+        is CoordinatorEvent.TaskSpeculated -> "info" to "Task ${e.taskId}: backup copy on ${c.nameOf(e.copyOn)} (slow: ${c.nameOf(e.original)})"
+        is CoordinatorEvent.DuplicateResult -> null // expected after backups; not interesting to watch
+        is CoordinatorEvent.Rejected -> "error" to "Rejected a message from ${c.nameOf(e.peer)}: ${e.reason}"
+        is CoordinatorEvent.JobCompleted -> null // the use case adds its own "finished in" line
+        is CoordinatorEvent.NoCapablePhone -> "warn" to "Waiting: no phone can run ${kindLabel(e.kind)} right now"
     }
 
     const val TILES = 24

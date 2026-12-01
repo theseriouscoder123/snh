@@ -194,4 +194,31 @@ class MeshJobTest {
         assertTrue(NodeId("ROGUE") !in m.coordinator.aliveWorkers)
         assertEquals(0, m.workers.getValue(NodeId("ROGUE")).tasksExecuted)
     }
+
+    @Test
+    fun killedWorkerThatComesBack_isDeclaredDeadThenRejoinsAndWorks() = runTest {
+        // Simulator mode's "kill" / "revive" buttons: airplane mode on, wait for DEAD, airplane mode off.
+        val m = mesh(workerCount = 2, net = FakeNetwork.Config())
+        advanceTimeBy(1_000)
+        m.net.kill(NodeId("W2"))
+        advanceTimeBy(7_000)
+        assertEquals(NodeStatus.DEAD, m.coordinator.status(NodeId("W2")))
+        m.net.revive(NodeId("W2"))
+        advanceTimeBy(3_000)
+        assertEquals(NodeStatus.ALIVE, m.coordinator.status(NodeId("W2")))
+        assertEquals(expected(), m.coordinator.runJob(newJob()))
+        assertTrue(m.workers.getValue(NodeId("W2")).tasksExecuted > 0)
+    }
+
+    @Test
+    fun slowedExecutorTakesFactorTimesLonger_withTheSameResult() = runTest {
+        val clock = { testScheduler.currentTime }
+        val base = SimulatedCostExecutor(100, inner)
+        val slow = dev.snh26.mesh.job.SlowedExecutor(4.0, clock, base)
+        val input = ByteArray(64) { it.toByte() }
+        val t0 = currentTime
+        val out = slow.execute(input)
+        assertEquals(400, currentTime - t0)
+        assertTrue(out.contentEquals(base.execute(input)))
+    }
 }

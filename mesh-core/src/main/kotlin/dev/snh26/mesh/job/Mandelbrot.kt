@@ -23,8 +23,8 @@ data class FractalTile(
 /**
  * Use case A: a Mandelbrot image split into tiles, each rendered on whichever phone the scheduler picks.
  * Pure Kotlin, deterministic (IEEE doubles), so a tile renders identically on every phone and the assembled image equals
- * a single-phone render. Output per tile: one byte per pixel, 0 = inside the set, otherwise 1 + (iterations mod 255);
- * the app maps bytes to colours.
+ * a single-phone render. Output per tile: one byte per pixel, 0 = inside the set, otherwise a colour band 1..255 that
+ * grows with log(iterations) (see [band]); the app maps bands to a smooth gradient.
  */
 object Mandelbrot {
     private val json = Json
@@ -65,32 +65,45 @@ object Mandelbrot {
 
     val executor = TaskExecutor { input -> render(decode(input)) }
 
+    /**
+     * Escape iterations -> colour band. Log scale because iteration counts near the set's edge span 1..maxIter: a linear
+     * or cyclic mapping makes neighbouring pixels jump between unrelated colours (the old "noisy" look). StrictMath
+     * gives bit-identical results on every phone, so a tile looks the same whoever renders it.
+     */
+    fun bandTable(maxIter: Int): ByteArray {
+        val top = StrictMath.log(maxIter + 1.0)
+        return ByteArray(maxIter) { n -> (1 + (254 * StrictMath.log(n + 1.0) / top).toInt()).coerceIn(1, 255).toByte() }
+    }
+
     fun render(t: FractalTile): ByteArray {
+        val bands = bandTable(t.maxIter)
         val out = ByteArray(t.w * t.h)
         var i = 0
         for (py in t.y until t.y + t.h) {
             val ci = t.centerY + (py - t.height / 2.0) * t.scale
             for (px in t.x until t.x + t.w) {
                 val cr = t.centerX + (px - t.width / 2.0) * t.scale
-                out[i++] = pixel(cr, ci, t.maxIter)
+                val n = escape(cr, ci, t.maxIter)
+                out[i++] = if (n < 0) 0 else bands[n]
             }
         }
         return out
     }
 
-    private fun pixel(cr: Double, ci: Double, maxIter: Int): Byte {
+    /** Iterations until |z| > 2, or -1 if it never escapes (inside the set). */
+    private fun escape(cr: Double, ci: Double, maxIter: Int): Int {
         var zr = 0.0
         var zi = 0.0
         var n = 0
         while (n < maxIter) {
             val zr2 = zr * zr
             val zi2 = zi * zi
-            if (zr2 + zi2 > 4.0) return (1 + n % 255).toByte()
+            if (zr2 + zi2 > 4.0) return n
             zi = 2 * zr * zi + ci
             zr = zr2 - zi2 + cr
             n++
         }
-        return 0 // inside the set
+        return -1
     }
 
     /** Places tile results into one width×height image (row-major, one byte per pixel). */
