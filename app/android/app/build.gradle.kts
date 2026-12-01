@@ -27,6 +27,7 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -47,4 +48,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services) // Task.await() for Nearby calls
     implementation(libs.androidx.core.ktx)
+    // Use case E: on-device ML (bundled models, no download, works offline)
+    implementation(libs.mlkit.image.labeling)
+    implementation(libs.mlkit.text.recognition)
 }

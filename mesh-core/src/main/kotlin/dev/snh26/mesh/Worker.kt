@@ -1,6 +1,7 @@
 package dev.snh26.mesh
 
 import dev.snh26.mesh.job.TaskExecutor
+import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
@@ -32,12 +33,24 @@ class Worker(
     private val scope: CoroutineScope,
     private val codec: FrameCodec,
     private val caps: () -> Capabilities,
-    private val executor: TaskExecutor,
+    private val executors: Map<String, TaskExecutor>,
     private val config: MeshConfig = MeshConfig(),
     private val log: (String) -> Unit = {},
     /** Milliseconds; tests pass the virtual-time clock so measured compute times are meaningful. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
+    /** Convenience for the hash benchmark (tests, diagnostics): one executor for TaskKinds.HASH. */
+    constructor(
+        transport: Transport,
+        scope: CoroutineScope,
+        codec: FrameCodec,
+        caps: () -> Capabilities,
+        executor: TaskExecutor,
+        config: MeshConfig = MeshConfig(),
+        log: (String) -> Unit = {},
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    ) : this(transport, scope, codec, caps, mapOf(TaskKinds.HASH to executor), config, log, clock)
+
     private var coordinator: NodeId? = null
     private var connecting = false
     private var heartbeats: Job? = null
@@ -133,6 +146,10 @@ class Worker(
         val key = m.jobId to m.taskId
         results[key]?.let { // already done: the coordinator probably lost our result, so just resend it
             send(from, TaskResult(m.jobId, m.taskId), it)
+            return
+        }
+        val executor = executors[m.kind] ?: run {
+            log("MESH no_executor kind=${m.kind}") // shouldn't happen: the coordinator only sends kinds we advertise
             return
         }
         if (!running.add(key)) return // a retry arrived while we're still computing it

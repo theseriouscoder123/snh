@@ -19,6 +19,8 @@ data class Capabilities(
     val batteryPct: Int,
     val charging: Boolean,
     val netType: String,
+    /** Task kinds this phone can run right now (see TaskKinds). Sent in every heartbeat, so it can change live. */
+    val kinds: List<String> = listOf("hash"),
 )
 
 @Serializable
@@ -33,7 +35,7 @@ data class Heartbeat(val seq: Long, val caps: Capabilities) : MeshMessage
 
 /** The tile bytes travel in the frame payload, not in JSON (JSON would bloat binary data ~3-4x). */
 @Serializable @SerialName("assign")
-data class TaskAssign(val jobId: String, val taskId: Int, val attempt: Int) : MeshMessage
+data class TaskAssign(val jobId: String, val taskId: Int, val attempt: Int, val kind: String = "hash") : MeshMessage
 
 /** [computeMs] = pure compute time measured on the worker; the scheduler uses it to learn each phone's speed. */
 @Serializable @SerialName("result")

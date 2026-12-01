@@ -73,6 +73,15 @@ class MainActivity : FlutterActivity() {
                 "rttTest" -> { MeshEngine.rttTest(); result.success(null) }
                 "throughputTest" -> { MeshEngine.throughputTest(); result.success(null) }
                 "soakTest" -> { MeshEngine.soakTest(call.argument<Int>("minutes") ?: 10); result.success(null) }
+                "fractalJob" -> {
+                    MeshEngine.fractalJob(
+                        call.argument("width")!!, call.argument("height")!!,
+                        call.argument("tilesX")!!, call.argument("tilesY")!!, call.argument("maxIter")!!,
+                    )
+                    result.success(null)
+                }
+                "gatewayJob" -> { MeshEngine.gatewayJob(call.argument("requests")!!); result.success(null) }
+                "photoJob" -> { MeshEngine.photoJob(call.argument("paths")!!); result.success(null) }
                 else -> result.notImplemented()
             }
         }
@@ -90,6 +99,17 @@ class MainActivity : FlutterActivity() {
 
             override fun onCancel(arguments: Any?) {
                 stateJob?.cancel()
+            }
+        })
+
+        // Per-job events (start / task / done / error), pushed as they happen. Tile pixels travel as byte arrays.
+        EventChannel(messenger, "dev.snh26.devicemesh/jobs").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                MeshEngine.jobSink = { events.success(it) }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                MeshEngine.jobSink = null
             }
         })
     }

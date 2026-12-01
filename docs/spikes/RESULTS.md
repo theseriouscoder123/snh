@@ -79,3 +79,28 @@ scaled 5× down), 24 tiles × 64 KB, 500 kB/s links, 50 ± 20 ms latency. Fastes
 
 Learned speed matched the simulated cost exactly (400 ms for the fast phone); the 4×-slower phone got ≤ 1/3 of the fast phone's tiles.
 **Not yet measured on real phones** (Phase 6).
+
+## Phase 2 — workloads + capabilities (1 Dec 2026)
+
+Engine: typed tasks (`hash`, `mandelbrot`, `fetch`, `label`); phones advertise the kinds they can run in every heartbeat
+and the scheduler only matches capable phones; speed is learned per phone **per kind**. `mesh-core` 34/34 tests green
+(`UseCaseTest`: tiled fractal = single render, fetch only reaches the phone with internet, a waiting job starts when a phone
+gains the capability, gateway allow-list blocks non-HTTPS / other hosts / user-info tricks / odd ports, response capped).
+
+**Emulator end-to-end check** (Medium_Phone_API_36.1, x86_64 release build, coordinator alone = 1 phone, no Nearby peers).
+This verifies the full path Flutter → engine → executor → events → UI. These are **not** performance numbers
+(emulator on a laptop CPU; real phones are measured in Phase 6).
+
+| Use case | What happened |
+|---|---|
+| A. Fractal, 8×8 = 64 tiles | All 64 tiles rendered and assembled; legend credits the phone; `mandelbrot_job_ms=802` (emulator) |
+| B. Gateway, weather for 4 cities | Real Open-Meteo data for Mumbai/Delhi/Bengaluru/Pune via the phone advertising `fetch`; `fetch_job_ms=2145`. Before the emulator had DNS, the screen correctly showed "no phone has internet" and the job waited |
+| E. Photos, 4 synthetic test images | Text recognised exactly on all 3 signs ("EXIT GATE 4", "RELIEF CAMP WATER HERE", "ROAD CLOSED FLOODING"); scene labelled Sky / Building; search "flood" filtered to the matching photo; 110 KB sent for 4 photos; `label_job_ms=835` (emulator) |
+
+**What fought back**
+- Release build crashed creating the ML Kit clients (NPE): R8 stripped classes ML Kit loads by reflection. Fixed with keep
+  rules (`app/android/app/proguard-rules.pro`) and lazy, guarded init (a phone where ML Kit fails just doesn't advertise `label`).
+- A worker gaining a capability via heartbeat didn't re-run the scheduler, and the coordinator never refreshed its own
+  capabilities: a waiting job stayed stuck. Both fixed, each with a test.
+- The emulator (2 GB RAM) thrashed with the debug APK (load 40, ANR on focus); the release APK ran fine.
+- Fractal colours look noisy near the set boundary (palette jumps too far between neighbouring iteration counts) → Phase 4.

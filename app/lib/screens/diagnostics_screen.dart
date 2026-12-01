@@ -29,6 +29,7 @@ class DiagnosticsScreen extends StatelessWidget {
                     FilledButton.tonal(onPressed: idle ? engine.rttTest : null, child: const Text('RTT ×100')),
                     FilledButton.tonal(onPressed: idle ? engine.throughputTest : null, child: const Text('Throughput')),
                     FilledButton.tonal(onPressed: idle ? () => engine.soakTest() : null, child: const Text('Soak 10 min')),
+                    FilledButton.tonal(onPressed: idle ? engine.meshJob : null, child: const Text('Hash job across mesh')),
                   ],
                   FilledButton.tonal(onPressed: idle ? engine.localJob : null, child: const Text('Job on this phone only')),
                 ]),

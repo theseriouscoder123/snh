@@ -15,6 +15,7 @@ class WorkerInfo {
     required this.charging,
     this.isLocal = false,
     this.avgTaskMs,
+    this.kinds = const [],
   });
 
   final String id;
@@ -32,6 +33,11 @@ class WorkerInfo {
   /// Learned average compute time per task; null until the phone has finished one.
   final int? avgTaskMs;
 
+  /// Task kinds this phone can run right now ('fetch' = it has working internet).
+  final List<String> kinds;
+
+  bool get hasInternet => kinds.contains('fetch');
+
   factory WorkerInfo.fromJson(Map<String, dynamic> j) => WorkerInfo(
         id: j['id'] as String,
         name: j['name'] as String,
@@ -43,6 +49,7 @@ class WorkerInfo {
         charging: j['charging'] as bool,
         isLocal: j['isLocal'] as bool? ?? false,
         avgTaskMs: j['avgTaskMs'] as int?,
+        kinds: [for (final k in (j['kinds'] as List? ?? const [])) k as String],
       );
 }
 

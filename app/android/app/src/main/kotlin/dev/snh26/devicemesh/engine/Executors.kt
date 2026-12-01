@@ -1,0 +1,128 @@
+package dev.snh26.devicemesh.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import dev.snh26.mesh.job.Gateway
+import dev.snh26.mesh.job.HashTileExecutor
+import dev.snh26.mesh.job.Mandelbrot
+import dev.snh26.mesh.job.PhotoAnalysis
+import dev.snh26.mesh.job.PhotoLabel
+import dev.snh26.mesh.job.PhotoResult
+import dev.snh26.mesh.job.TaskExecutor
+import dev.snh26.mesh.job.TaskKinds
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * The real task executors on this phone, by kind. CPU work runs on Dispatchers.Default and network on Dispatchers.IO,
+ * never on the mesh thread (heartbeats must keep flowing while a task runs).
+ */
+class Executors(private val ctx: Context, rounds: Int) {
+    private val hash = HashTileExecutor(rounds)
+    // Created lazily and guarded: if ML Kit can't start on this phone, it just doesn't advertise LABEL
+    // (capability negotiation) instead of breaking the whole session.
+    private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS) }
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val mlKitReady: Boolean by lazy {
+        try {
+            labeler
+            recognizer
+            true
+        } catch (e: Throwable) {
+            android.util.Log.w("MESH", "MESH mlkit_unavailable error=${e.message}")
+            false
+        }
+    }
+
+    val byKind: Map<String, TaskExecutor> = mapOf(
+        TaskKinds.HASH to TaskExecutor { withContext(Dispatchers.Default) { hash.execute(it) } },
+        TaskKinds.MANDELBROT to TaskExecutor { withContext(Dispatchers.Default) { Mandelbrot.executor.execute(it) } },
+        TaskKinds.FETCH to Gateway.executor(::httpGet),
+        TaskKinds.LABEL to TaskExecutor { analyzePhoto(it) },
+    )
+
+    /** Kinds this phone can run right now. FETCH only while it has validated internet (re-checked every heartbeat). */
+    fun kinds(): List<String> = buildList {
+        add(TaskKinds.HASH)
+        add(TaskKinds.MANDELBROT)
+        if (mlKitReady) add(TaskKinds.LABEL)
+        if (hasInternet(ctx)) add(TaskKinds.FETCH)
+    }
+
+    private suspend fun httpGet(url: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 8_000
+            conn.instanceFollowRedirects = false // a redirect could lead off the allow-list
+            val status = conn.responseCode
+            val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { r ->
+                val buf = CharArray(Gateway.MAX_BODY_CHARS)
+                val n = r.read(buf)
+                if (n > 0) String(buf, 0, n) else ""
+            } ?: ""
+            status to body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** ML Kit image labelling + text recognition, both on-device with bundled models. */
+    private suspend fun analyzePhoto(jpeg: ByteArray): ByteArray = withContext(Dispatchers.Default) {
+        val t0 = System.nanoTime()
+        val result = try {
+            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: error("not an image")
+            val image = InputImage.fromBitmap(bmp, 0)
+            val labels = labeler.process(image).await()
+                .filter { it.confidence >= 0.5f }
+                .map { PhotoLabel(it.text, it.confidence) }
+            val text = recognizer.process(image).await().text
+            PhotoResult(labels, text.take(2_000), (System.nanoTime() - t0) / 1_000_000)
+        } catch (e: Exception) {
+            PhotoResult(emptyList(), "", (System.nanoTime() - t0) / 1_000_000, error = e.message ?: e.javaClass.simpleName)
+        }
+        PhotoAnalysis.encode(result)
+    }
+
+    companion object {
+        fun hasInternet(ctx: Context): Boolean {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+
+        /**
+         * Prepares a photo for the mesh: downscale so the longest side is ≤ [maxSide] and re-encode as JPEG. Keeps radio
+         * transfers small (~100–200 KB instead of several MB) without hurting ML Kit labels.
+         */
+        fun prepareJpeg(path: String, maxSide: Int = 1280): ByteArray {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+            val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: error("cannot decode ${File(path).name}")
+            val scale = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+            return ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                out.toByteArray()
+            }
+        }
+    }
+}

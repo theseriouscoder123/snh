@@ -46,6 +46,8 @@ class TileJob(val id: String, input: ByteArray, tileCount: Int) {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    fun toMeshJob() = MeshJob(id, TaskKinds.HASH, tiles)
+
     /** The single-device reference answer. */
     suspend fun runLocally(executor: TaskExecutor): String = aggregate(tiles.map { executor.execute(it) })
 }

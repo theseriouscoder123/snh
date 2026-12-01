@@ -13,8 +13,13 @@ import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.Worker
-import dev.snh26.mesh.job.HashTileExecutor
-import dev.snh26.mesh.job.TaskExecutor
+import dev.snh26.mesh.job.FractalTile
+import dev.snh26.mesh.job.Gateway
+import dev.snh26.mesh.job.GatewayRequest
+import dev.snh26.mesh.job.Mandelbrot
+import dev.snh26.mesh.job.MeshJob
+import dev.snh26.mesh.job.PhotoAnalysis
+import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.FrameCodec
@@ -52,6 +57,13 @@ object MeshEngine {
     private var role: Role? = null
     private var deviceName = ""
     private var rounds = 0
+    private var executors: Executors? = null
+
+    /** Per-job events for Flutter (start / task / done / error). Set by MainActivity; called on the main thread. */
+    @Volatile var jobSink: ((Map<String, Any?>) -> Unit)? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var fractalTiles: List<FractalTile> = emptyList()
+    private var currentKind: String? = null
     @Volatile private var busy: String? = null
     private val logLines = ArrayDeque<String>()
 
@@ -86,13 +98,10 @@ object MeshEngine {
             batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             charging = bm.isCharging,
             netType = "nearby",
+            kinds = executors?.kinds() ?: listOf(TaskKinds.HASH),
         )
     }
 
-    private fun executor(rounds: Int): TaskExecutor {
-        val inner = HashTileExecutor(rounds)
-        return TaskExecutor { input -> withContext(Dispatchers.Default) { inner.execute(input) } }
-    }
 
     fun start(role: Role, name: String, pairingCode: String, rounds: Int) {
         if (this.role != null) return
@@ -102,6 +111,8 @@ object MeshEngine {
         val t = NearbyTransport(app, name, ::log)
         val codec = FrameCodec(FrameCodec.keyFromPairingCode(pairingCode))
         transport = t
+        val ex = Executors(app, rounds)
+        executors = ex
         ContextCompat.startForegroundService(app, Intent(app, MeshService::class.java))
         log("SETUP role=$role name=$name rounds=$rounds")
         scope.launch {
@@ -109,9 +120,10 @@ object MeshEngine {
                 // The coordinator phone computes too (Phase 1): it's often the fastest phone in the room.
                 Role.COORDINATOR -> coordinator = Coordinator(
                     t, scope, codec, MeshConfig(), ::clock, "real", ::log,
-                    local = LocalCompute(capabilities(), executor(rounds)), localName = name,
+                    local = LocalCompute(::capabilities, ex.byKind), localName = name,
+                    onTaskDone = ::onTaskDone,
                 ).also { it.start() }
-                Role.WORKER -> worker = Worker(t, scope, codec, ::capabilities, executor(rounds), MeshConfig(), ::log).also { it.start() }
+                Role.WORKER -> worker = Worker(t, scope, codec, ::capabilities, ex.byKind, MeshConfig(), ::log).also { it.start() }
             }
         }
     }
@@ -122,6 +134,7 @@ object MeshEngine {
         transport = null
         coordinator = null
         worker = null
+        executors = null
         role = null
         busy = null
         app.stopService(Intent(app, MeshService::class.java))
@@ -200,12 +213,85 @@ object MeshEngine {
             try {
                 val job = TileJob("local", Random(1).nextBytes(TILES * 64 * 1024), TILES)
                 val t0 = clock()
-                val result = job.runLocally(executor(rounds))
+                val result = job.runLocally(executors!!.byKind.getValue(TaskKinds.HASH))
                 bench("local_job_ms", clock() - t0, "tiles=$TILES rounds=$rounds result=${result.take(12)}")
             } finally {
                 busy = null
             }
         }
+    }
+
+    // ---------------- Use cases ----------------
+
+    private fun emit(event: Map<String, Any?>) {
+        val sink = jobSink ?: return
+        main.post { sink(event) }
+    }
+
+    /** Runs [job] across the mesh with start/done/error events; [onDone] turns raw results into a summary. */
+    private fun runUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) =
+        action(label) {
+            currentKind = job.kind
+            emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size) + meta)
+            val t0 = clock()
+            try {
+                val results = run(job)
+                val ms = clock() - t0
+                bench("${job.kind}_job_ms", ms, "tasks=${job.inputs.size} phones=${aliveIds().size}")
+                onDone(results, ms)
+                emit(mapOf("type" to "done", "jobId" to job.id, "kind" to job.kind, "ms" to ms,
+                    "byPhone" to tasksCompletedBy().mapKeys { nameOf(it.key) }))
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "jobId" to job.id, "message" to (e.message ?: e.javaClass.simpleName)))
+                throw e
+            }
+        }
+
+    /** Use case A. */
+    fun fractalJob(width: Int, height: Int, tilesX: Int, tilesY: Int, maxIter: Int) {
+        val tiles = Mandelbrot.tiles(width, height, tilesX, tilesY, maxIter = maxIter)
+        fractalTiles = tiles
+        runUseCase("Fractal", Mandelbrot.job("fractal-${clock()}", tiles),
+            mapOf("width" to width, "height" to height)) { _, _ -> }
+    }
+
+    /** Use case B. Each request map: {"type":"weather","latitude":..,"longitude":..,"place":..} or {"type":"internet_check"}. */
+    fun gatewayJob(requests: List<Map<String, Any?>>) {
+        val parsed = requests.map { r ->
+            when (r["type"]) {
+                "weather" -> GatewayRequest.Weather((r["latitude"] as Number).toDouble(), (r["longitude"] as Number).toDouble(), r["place"] as String)
+                else -> GatewayRequest.InternetCheck
+            }
+        }
+        runUseCase("Internet gateway", Gateway.job("gateway-${clock()}", parsed), emptyMap()) { _, _ -> }
+    }
+
+    /** Use case E: photos picked/taken in Flutter are passed as file paths; downscaled here before going on the radio. */
+    fun photoJob(paths: List<String>) {
+        if (busy != null || coordinator == null) return
+        scope.launch {
+            val jpegs = try {
+                withContext(Dispatchers.IO) { paths.map { Executors.prepareJpeg(it) } }
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "jobId" to "photos", "message" to (e.message ?: "cannot read photo")))
+                return@launch
+            }
+            bench("photo_upload_kb", jpegs.sumOf { it.size }.toLong() / 1024, "photos=${jpegs.size}")
+            runUseCase("Photo analysis", PhotoAnalysis.job("photos-${clock()}", jpegs), emptyMap()) { _, _ -> }
+        }
+    }
+
+    /** Coordinator callback (mesh thread) for each finished task: decode by kind and stream it to Flutter. */
+    private fun onTaskDone(jobId: String, taskId: Int, phone: String, result: ByteArray) {
+        val base = mapOf("type" to "task", "jobId" to jobId, "taskId" to taskId, "phone" to phone)
+        val extra: Map<String, Any?> = when (currentKind) {
+            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(taskId)?.let { t ->
+                mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to result)
+            } ?: emptyMap()
+            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to result.decodeToString())
+            else -> emptyMap()
+        }
+        emit(base + extra)
     }
 
     /** UI state as JSON (org.json keeps the platform channel simple: Dart just jsonDecodes a string). */
@@ -218,6 +304,7 @@ object MeshEngine {
                     .put("inFlight", w.inFlight).put("completed", w.completed)
                     .put("cores", w.caps.cpuCores).put("battery", w.caps.batteryPct).put("charging", w.caps.charging)
                     .put("isLocal", w.isLocal).put("avgTaskMs", w.avgTaskMs ?: JSONObject.NULL)
+                    .put("kinds", JSONArray(w.caps.kinds))
             )
         }
         val log = synchronized(logLines) { JSONArray(logLines.toList()) }

@@ -1,6 +1,8 @@
 package dev.snh26.mesh
 
+import dev.snh26.mesh.job.MeshJob
 import dev.snh26.mesh.job.TaskExecutor
+import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Frame
@@ -42,8 +44,11 @@ data class MeshConfig(
 
 enum class NodeStatus { ALIVE, SUSPECT, DEAD }
 
-/** The coordinator phone can also compute (it's a phone too). */
-class LocalCompute(val caps: Capabilities, val executor: TaskExecutor)
+/** The coordinator phone can also compute (it's a phone too). [executors] by task kind; caps.kinds should match. */
+class LocalCompute(val caps: () -> Capabilities, val executors: Map<String, TaskExecutor>) {
+    /** Convenience for the hash benchmark. */
+    constructor(caps: Capabilities, executor: TaskExecutor) : this({ caps }, mapOf(TaskKinds.HASH to executor))
+}
 
 sealed interface CoordinatorEvent {
     val at: Long
@@ -57,6 +62,8 @@ sealed interface CoordinatorEvent {
     data class DuplicateResult(val taskId: Int, val node: NodeId, override val at: Long) : CoordinatorEvent
     data class Rejected(val peer: NodeId, val reason: String, override val at: Long) : CoordinatorEvent
     data class JobCompleted(val jobId: String, override val at: Long) : CoordinatorEvent
+    /** No phone in the mesh can run this kind right now; the job waits until one joins or gains the capability. */
+    data class NoCapablePhone(val kind: String, override val at: Long) : CoordinatorEvent
 }
 
 /**
@@ -84,6 +91,8 @@ class Coordinator(
     private val log: (String) -> Unit = {},
     private val local: LocalCompute? = null,
     private val localName: String = transport.localId.v,
+    /** Called on the mesh thread for every first result: (jobId, taskId, phone name, result bytes). Drives live UI. */
+    private val onTaskDone: (String, Int, String, ByteArray) -> Unit = { _, _, _, _ -> },
 ) {
     private class WorkerState(
         val id: NodeId,
@@ -94,7 +103,8 @@ class Coordinator(
     ) {
         var status = NodeStatus.ALIVE
         val inFlight = mutableSetOf<Int>()
-        var avgTaskMs: Double? = null
+        /** Learned compute time per task kind (moving average). Kinds differ wildly (hash tile vs ML on a photo). */
+        val avgMs = mutableMapOf<String, Double>()
     }
 
     /** Read-only view for the UI. */
@@ -115,8 +125,8 @@ class Coordinator(
     private val _events = mutableListOf<CoordinatorEvent>()
     val events: List<CoordinatorEvent> get() = _events
 
-    private var job: TileJob? = null
-    private var done: CompletableDeferred<String>? = null
+    private var job: MeshJob? = null
+    private var done: CompletableDeferred<List<ByteArray>>? = null
     private val pending = ArrayDeque<Int>()
     private val assignments = mutableMapOf<Int, MutableList<Assignment>>() // a task can have 2 copies in flight
     private val results = mutableMapOf<Int, ByteArray>()
@@ -126,14 +136,17 @@ class Coordinator(
     private val localSlot = Mutex()
 
     init {
-        if (local != null) workers[transport.localId] = WorkerState(transport.localId, localName, local.caps, clock(), isLocal = true)
+        if (local != null) workers[transport.localId] = WorkerState(transport.localId, localName, local.caps(), clock(), isLocal = true)
     }
 
     fun status(node: NodeId): NodeStatus? = workers[node]?.status
     val aliveWorkers: List<NodeId> get() = workers.values.filter { it.status == NodeStatus.ALIVE }.map { it.id }
     fun tasksCompletedBy(): Map<NodeId, Int> = completedBy.toMap()
     fun snapshot(): List<WorkerInfo> = workers.values.map {
-        WorkerInfo(it.id, it.name, it.status, it.inFlight.size, completedBy[it.id] ?: 0, it.caps, it.isLocal, it.avgTaskMs?.toLong())
+        WorkerInfo(
+            it.id, it.name, it.status, it.inFlight.size, completedBy[it.id] ?: 0, it.caps, it.isLocal,
+            it.avgMs[kind()]?.toLong(),
+        )
     }
     fun nameOf(node: NodeId): String = workers[node]?.name ?: node.v
 
@@ -165,15 +178,23 @@ class Coordinator(
         }
     }
 
-    suspend fun runJob(job: TileJob): String {
+    private var lastKind = TaskKinds.HASH
+
+    /** Hash benchmark: run the tiles across the mesh and combine them into one digest. */
+    suspend fun runJob(job: TileJob): String = job.aggregate(run(job.toMeshJob()))
+
+    /** Runs every task of [job] on capable phones; returns results in task order. */
+    suspend fun run(job: MeshJob): List<ByteArray> {
         check(this.job == null) { "one job at a time" }
         this.job = job
-        pending.clear(); pending.addAll(job.tiles.indices)
+        lastKind = job.kind
+        pending.clear(); pending.addAll(job.inputs.indices)
         assignments.clear(); results.clear(); completedBy.clear(); recovering.clear()
         workers.values.forEach { it.inFlight.clear() }
-        val d = CompletableDeferred<String>()
+        local?.let { workers[transport.localId]?.caps = it.caps() } // e.g. internet may have come or gone
+        val d = CompletableDeferred<List<ByteArray>>()
         done = d
-        log("MESH job_start job=${job.id} tasks=${job.tiles.size} workers=${aliveWorkers.size}")
+        log("MESH job_start job=${job.id} kind=${job.kind} tasks=${job.inputs.size} capable=${workers.values.count { canRun(it, job.kind) }}")
         dispatch()
         return try {
             d.await()
@@ -221,12 +242,16 @@ class Coordinator(
             return
         }
         if (name != null) w.name = name
+        val kindsChanged = w.caps.kinds.toSet() != caps.kinds.toSet()
         w.caps = caps
         w.lastSeen = now
+        if (kindsChanged) log("MESH capabilities_changed node=$from kinds=${caps.kinds.joinToString(",")}")
         if (w.status != NodeStatus.ALIVE) {
             log("MESH node_back node=$from was=${w.status}")
             w.status = NodeStatus.ALIVE
             dispatch()
+        } else if (kindsChanged) {
+            dispatch() // e.g. this phone just got internet: a waiting FETCH job can start now
         }
     }
 
@@ -239,8 +264,8 @@ class Coordinator(
             w.inFlight -= m.taskId
             if (!w.isLocal) w.lastSeen = now
             if (m.computeMs > 0) {
-                val prev = w.avgTaskMs
-                w.avgTaskMs = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
+                val prev = w.avgMs[j.kind]
+                w.avgMs[j.kind] = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
             }
         }
         assignments[m.taskId]?.removeAll { it.node == from }
@@ -252,6 +277,7 @@ class Coordinator(
         }
         results[m.taskId] = payload
         completedBy[from] = (completedBy[from] ?: 0) + 1
+        onTaskDone(j.id, m.taskId, nameOf(from), payload)
         // Any other copy of this task is now wasted work: cancel it.
         assignments.remove(m.taskId)?.forEach { other ->
             workers[other.node]?.inFlight?.remove(m.taskId)
@@ -267,28 +293,44 @@ class Coordinator(
             }
         }
 
-        if (results.size == j.tiles.size) {
+        if (results.size == j.inputs.size) {
             record(CoordinatorEvent.JobCompleted(j.id, now))
             log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${nameOf(it.key)}:${it.value}" }}")
-            done?.complete(j.aggregate(j.tiles.indices.map { results.getValue(it) }))
+            done?.complete(j.inputs.indices.map { results.getValue(it) })
         } else {
             dispatch()
         }
     }
 
-    /** Average task time across phones we've measured; a reasonable guess for a phone we haven't measured yet. */
+    private fun kind() = job?.kind ?: lastKind
+
+    /** Median task time (this kind) across phones we've measured; a reasonable guess for a phone not measured yet. */
     private fun fallbackMs(): Double {
-        val known = workers.values.mapNotNull { it.avgTaskMs }.sorted()
+        val known = workers.values.mapNotNull { it.avgMs[kind()] }.sorted()
         return if (known.isEmpty()) 1_000.0 else known[known.size / 2]
     }
 
-    private fun estimateMs(w: WorkerState) = w.avgTaskMs ?: fallbackMs()
+    private fun estimateMs(w: WorkerState) = w.avgMs[kind()] ?: fallbackMs()
 
-    private fun canTakeWork(w: WorkerState) = w.status == NodeStatus.ALIVE && w.inFlight.size < config.maxInFlightPerWorker
+    /** Capability negotiation: a phone only gets tasks of kinds it currently advertises. */
+    private fun canRun(w: WorkerState, kind: String) = w.status == NodeStatus.ALIVE && kind in w.caps.kinds
+
+    private fun canTakeWork(w: WorkerState) = canRun(w, kind()) && w.inFlight.size < config.maxInFlightPerWorker
 
     /** Earliest-estimated-finish scheduling, then tail re-execution once the queue is empty. */
+    private var warnedNoCapable = false
+
     private suspend fun dispatch() {
         val j = job ?: return
+        if (pending.isNotEmpty() && workers.values.none { canRun(it, j.kind) }) {
+            if (!warnedNoCapable) {
+                warnedNoCapable = true
+                record(CoordinatorEvent.NoCapablePhone(j.kind, clock()))
+                log("MESH no_capable_phone kind=${j.kind}")
+            }
+            return
+        }
+        warnedNoCapable = false
         while (pending.isNotEmpty()) {
             val w = workers.values.filter(::canTakeWork).minByOrNull { (it.inFlight.size + 1) * estimateMs(it) } ?: break
             assign(w, j, pending.removeFirst(), speculative = false)
@@ -296,10 +338,10 @@ class Coordinator(
         if (pending.isEmpty() && config.speculation) speculate(j)
     }
 
-    private suspend fun speculate(j: TileJob) {
+    private suspend fun speculate(j: MeshJob) {
         val now = clock()
         while (true) {
-            val idle = workers.values.filter { it.status == NodeStatus.ALIVE && it.inFlight.isEmpty() }
+            val idle = workers.values.filter { canRun(it, j.kind) && it.inFlight.isEmpty() }
                 .minByOrNull(::estimateMs) ?: return
             // Candidates: tasks with exactly one copy in flight, held by someone else.
             val best = assignments.entries
@@ -319,20 +361,21 @@ class Coordinator(
         }
     }
 
-    private suspend fun assign(w: WorkerState, j: TileJob, taskId: Int, speculative: Boolean) {
+    private suspend fun assign(w: WorkerState, j: MeshJob, taskId: Int, speculative: Boolean) {
         assignments.getOrPut(taskId) { mutableListOf() } += Assignment(w.id, clock(), 1, speculative)
         w.inFlight += taskId
         if (w.isLocal) runLocally(j, taskId) else sendAssign(w.id, j, taskId, 1)
     }
 
     /** The coordinator's own compute slot: same rules as a worker (one task at a time, skip if already done). */
-    private fun runLocally(j: TileJob, taskId: Int) {
+    private fun runLocally(j: MeshJob, taskId: Int) {
         val compute = local ?: return
+        val executor = compute.executors[j.kind] ?: return
         scope.launch {
             val out = localSlot.withLock {
                 if (job?.id != j.id || taskId in results) return@withLock null
                 val t0 = clock()
-                compute.executor.execute(j.tiles[taskId]) to (clock() - t0)
+                executor.execute(j.inputs[taskId]) to (clock() - t0)
             }
             if (out == null) {
                 workers[transport.localId]?.inFlight?.remove(taskId)
@@ -345,6 +388,16 @@ class Coordinator(
 
     private suspend fun tick() {
         val now = clock()
+        // The coordinator's own phone has no heartbeat, so re-read its capabilities here (e.g. it just got internet).
+        if (local != null) workers[transport.localId]?.let { me ->
+            val caps = local.caps()
+            val changed = caps.kinds.toSet() != me.caps.kinds.toSet()
+            me.caps = caps
+            if (changed) {
+                log("MESH capabilities_changed node=${me.id} kinds=${caps.kinds.joinToString(",")}")
+                dispatch()
+            }
+        }
         for (w in workers.values.toList()) {
             if (w.status == NodeStatus.DEAD || w.isLocal) continue
             val missed = (now - w.lastSeen) / config.heartbeatIntervalMs
@@ -398,8 +451,8 @@ class Coordinator(
         dispatch()
     }
 
-    private suspend fun sendAssign(node: NodeId, j: TileJob, taskId: Int, attempt: Int) =
-        send(node, Frame(TaskAssign(j.id, taskId, attempt), j.tiles[taskId]))
+    private suspend fun sendAssign(node: NodeId, j: MeshJob, taskId: Int, attempt: Int) =
+        send(node, Frame(TaskAssign(j.id, taskId, attempt, j.kind), j.inputs[taskId]))
 
     private suspend fun send(node: NodeId, frame: Frame) = transport.send(node, codec.encode(frame))
 

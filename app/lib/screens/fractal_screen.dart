@@ -1,0 +1,178 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import '../engine/jobs.dart';
+import '../engine/mesh_engine.dart';
+
+/// Use case A: a Mandelbrot image rendered tile-by-tile across the mesh. Each tile is outlined in the colour of the
+/// phone that rendered it, so partitioning and migration are visible at a glance.
+class FractalScreen extends StatefulWidget {
+  const FractalScreen({super.key, required this.engine});
+
+  final MeshEngine engine;
+
+  @override
+  State<FractalScreen> createState() => _FractalScreenState();
+}
+
+class _Tile {
+  _Tile(this.rect, this.image, this.phone);
+  final Rect rect;
+  final ui.Image image;
+  final String phone;
+}
+
+class _FractalScreenState extends State<FractalScreen> {
+  static const _size = 600;
+  StreamSubscription<JobEvent>? _sub;
+  String? _jobId;
+  int _total = 0;
+  final List<_Tile> _tiles = [];
+  int? _ms;
+  String? _error;
+  int _grid = 8;
+  bool _showOwners = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.engine.jobs.listen(_onEvent);
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    for (final t in _tiles) {
+      t.image.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onEvent(JobEvent e) {
+    switch (e) {
+      case JobStarted(kind: 'mandelbrot'):
+        setState(() {
+          _jobId = e.jobId;
+          _total = e.total;
+          for (final t in _tiles) {
+            t.image.dispose();
+          }
+          _tiles.clear();
+          _ms = null;
+          _error = null;
+        });
+      case TaskDone(pixels: final px?) when e.jobId == _jobId:
+        ui.decodeImageFromPixels(fractalRgba(px), e.w!, e.h!, ui.PixelFormat.rgba8888, (img) {
+          if (!mounted) return img.dispose();
+          setState(() => _tiles.add(_Tile(
+                Rect.fromLTWH(e.x!.toDouble(), e.y!.toDouble(), e.w!.toDouble(), e.h!.toDouble()), img, e.phone)));
+        });
+      case JobDone() when e.jobId == _jobId:
+        setState(() => _ms = e.ms);
+      case JobFailed() when e.jobId == _jobId:
+        setState(() => _error = e.message);
+      default:
+    }
+  }
+
+  void _run() => widget.engine.fractalJob(width: _size, height: _size, tilesX: _grid, tilesY: _grid);
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = <String, int>{};
+    for (final t in _tiles) {
+      counts[t.phone] = (counts[t.phone] ?? 0) + 1;
+    }
+    final running = _jobId != null && _ms == null && _error == null;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Mesh fractal')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('A Mandelbrot image is cut into tiles. Each phone renders the tiles the scheduler gives it; '
+              'the outline colour shows who drew each tile.'),
+          const SizedBox(height: 12),
+          AspectRatio(
+            aspectRatio: 1,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: ColoredBox(
+                color: Colors.black,
+                child: CustomPaint(painter: _FractalPainter(_tiles, _size.toDouble(), _showOwners)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_total > 0) LinearProgressIndicator(value: _tiles.length / _total),
+          const SizedBox(height: 8),
+          Text(_error != null
+              ? 'Failed: $_error'
+              : _ms != null
+                  ? 'Done: ${_tiles.length} tiles in ${(_ms! / 1000).toStringAsFixed(1)} s'
+                  : running
+                      ? 'Rendering… ${_tiles.length}/$_total tiles'
+                      : 'Ready'),
+          Wrap(spacing: 8, children: [
+            for (final e in counts.entries)
+              Chip(
+                avatar: CircleAvatar(backgroundColor: phoneColor(e.key)),
+                label: Text('${e.key}: ${e.value}'),
+              ),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            const Text('Grid'),
+            Expanded(
+              child: Slider(
+                value: _grid.toDouble(),
+                min: 4,
+                max: 12,
+                divisions: 4,
+                label: '$_grid×$_grid',
+                onChanged: running ? null : (v) => setState(() => _grid = v.round()),
+              ),
+            ),
+            Text('$_grid×$_grid'),
+          ]),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Show which phone drew each tile'),
+            value: _showOwners,
+            onChanged: (v) => setState(() => _showOwners = v),
+          ),
+          FilledButton.icon(
+            onPressed: running ? null : _run,
+            icon: const Icon(Icons.auto_awesome),
+            label: const Text('Render across the mesh'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FractalPainter extends CustomPainter {
+  _FractalPainter(this.tiles, this.imageSize, this.showOwners);
+
+  final List<_Tile> tiles;
+  final double imageSize;
+  final bool showOwners;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / imageSize;
+    canvas.scale(s);
+    final border = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 / s;
+    for (final t in tiles) {
+      canvas.drawImage(t.image, t.rect.topLeft, Paint());
+      if (showOwners) canvas.drawRect(t.rect.deflate(1 / s), border..color = phoneColor(t.phone));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_FractalPainter old) => true;
+}

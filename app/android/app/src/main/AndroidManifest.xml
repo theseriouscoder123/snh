@@ -20,6 +20,10 @@
     <!-- Docs: required on Android 17 for apps targeting SDK 37+ using WIFI_LAN. -->
     <uses-permission android:minSdkVersion="37" android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- Use case B (internet gateway): fetch allow-listed URLs, and detect whether this phone has working internet. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Foreground service keeps the mesh session alive with the app in the background / screen off. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

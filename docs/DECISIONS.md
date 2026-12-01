@@ -4,6 +4,16 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-007 — Typed tasks + capability negotiation; gateway is allow-listed, not a proxy
+**Date:** 1 Dec 2026
+**Decision:** Every job has a kind. Each phone advertises the kinds it can run *right now* in every heartbeat (FETCH only
+while it has validated internet; LABEL only if ML Kit started), and the scheduler only assigns a task to a phone listing its
+kind; a job with no capable phone waits and resumes when one appears. Gateway requests are typed (weather, internet check):
+no raw URLs on the wire, URLs are built on the gateway, HTTPS to two allow-listed hosts only, no redirects, 16 KB cap.
+**Why:** Capability exchange is in the PS's expected outputs and makes the "Phone D provides network" example real. Letting
+any mesh member fetch arbitrary URLs through someone's phone would turn it into an open proxy.
+**Trade-off:** Only the coordinator submits jobs (a worker can't ask for weather itself yet); new gateway request types need code.
+
 ## D-006 — Scheduler: earliest-estimated-finish + tail re-execution; coordinator computes
 **Date:** 1 Dec 2026
 **Decision:** Workers report compute time per task; the coordinator keeps a moving average per phone and gives each task to

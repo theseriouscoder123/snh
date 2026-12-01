@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import 'diagnostics_screen.dart';
+import 'fractal_screen.dart';
+import 'gateway_screen.dart';
+import 'photo_screen.dart';
 
 /// A running session: the coordinator sees its workers and runs jobs; a worker shows its contribution.
 class SessionScreen extends StatelessWidget {
@@ -43,10 +46,27 @@ class SessionScreen extends StatelessWidget {
               ),
             for (final w in state.workers) _WorkerTile(w),
             const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: idle && state.workers.any((w) => w.status == WorkerStatus.alive) ? engine.meshJob : null,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Run job across the mesh'),
+            Text('Use cases', style: Theme.of(context).textTheme.titleMedium),
+            _UseCase(
+              icon: Icons.auto_awesome,
+              title: 'Mesh fractal',
+              subtitle: 'See the work split across phones, tile by tile',
+              enabled: idle,
+              open: () => FractalScreen(engine: engine),
+            ),
+            _UseCase(
+              icon: Icons.wifi_tethering,
+              title: 'Shared internet',
+              subtitle: 'Phones without internet go online through one that has it',
+              enabled: idle,
+              open: () => GatewayScreen(engine: engine),
+            ),
+            _UseCase(
+              icon: Icons.travel_explore,
+              title: 'Offline photo analysis',
+              subtitle: 'On-device ML across every phone, no internet needed',
+              enabled: idle,
+              open: () => PhotoScreen(engine: engine),
             ),
           ] else ...[
             ListTile(
@@ -82,6 +102,30 @@ class _WorkerTile extends StatelessWidget {
             'in flight ${w.inFlight} · done ${w.completed}'
             '${w.avgTaskMs != null ? ' · ${w.avgTaskMs} ms/task' : ''}'),
         trailing: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+      ),
+    );
+  }
+}
+
+class _UseCase extends StatelessWidget {
+  const _UseCase({required this.icon, required this.title, required this.subtitle, required this.enabled, required this.open});
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool enabled;
+  final Widget Function() open;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right),
+        enabled: enabled,
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => open())),
       ),
     );
   }

@@ -2,18 +2,28 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'jobs.dart';
 import 'models.dart';
 
 /// Dart side of the bridge to the native Kotlin mesh engine (see android/.../MainActivity.kt).
 /// All mesh logic (scheduling, failure detection, migration) runs natively; Flutter only sends commands
 /// and renders the state stream.
 class MeshEngine {
-  MeshEngine({MethodChannel? methods, EventChannel? events})
+  MeshEngine({MethodChannel? methods, EventChannel? events, EventChannel? jobEvents})
       : _methods = methods ?? const MethodChannel('dev.snh26.devicemesh/engine'),
-        _events = events ?? const EventChannel('dev.snh26.devicemesh/state');
+        _events = events ?? const EventChannel('dev.snh26.devicemesh/state'),
+        _jobEvents = jobEvents ?? const EventChannel('dev.snh26.devicemesh/jobs');
 
   final MethodChannel _methods;
   final EventChannel _events;
+  final EventChannel _jobEvents;
+
+  /// Live per-job events: start, every finished task (with who did it), done, error.
+  late final Stream<JobEvent> jobs = _jobEvents
+      .receiveBroadcastStream()
+      .map((e) => JobEvent.fromMap(e as Map<Object?, Object?>))
+      .where((e) => e != null)
+      .cast<JobEvent>();
 
   /// Engine state, pushed by the native side twice a second.
   late final Stream<MeshState> states = _events
@@ -45,4 +55,16 @@ class MeshEngine {
   Future<void> rttTest() => _methods.invokeMethod('rttTest');
   Future<void> throughputTest() => _methods.invokeMethod('throughputTest');
   Future<void> soakTest({int minutes = 10}) => _methods.invokeMethod('soakTest', {'minutes': minutes});
+
+  /// Use case A.
+  Future<void> fractalJob({int width = 600, int height = 600, int tilesX = 8, int tilesY = 8, int maxIter = 1500}) =>
+      _methods.invokeMethod('fractalJob',
+          {'width': width, 'height': height, 'tilesX': tilesX, 'tilesY': tilesY, 'maxIter': maxIter});
+
+  /// Use case B. Each request: {'type': 'weather', 'latitude', 'longitude', 'place'} or {'type': 'internet_check'}.
+  Future<void> gatewayJob(List<Map<String, Object>> requests) =>
+      _methods.invokeMethod('gatewayJob', {'requests': requests});
+
+  /// Use case E. Absolute file paths of the photos to analyse.
+  Future<void> photoJob(List<String> paths) => _methods.invokeMethod('photoJob', {'paths': paths});
 }
