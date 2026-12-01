@@ -152,6 +152,10 @@ class FakeNetwork(
             advertising.filter { it != localId && reachable(localId, it) }.forEach { emit(PeerFound(it)) }
         }
 
+        override suspend fun stopDiscovery() {
+            discovering -= localId
+        }
+
         override suspend fun connect(peer: NodeId) {
             if (!reachable(localId, peer)) return
             val d = latency()

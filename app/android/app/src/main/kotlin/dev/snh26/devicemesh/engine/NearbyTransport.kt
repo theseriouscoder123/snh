@@ -118,6 +118,11 @@ class NearbyTransport(
         log("MESH discovering name=$name")
     }
 
+    override suspend fun stopDiscovery() {
+        client.stopDiscovery()
+        log("MESH discovery_stopped name=$name")
+    }
+
     override suspend fun connect(peer: NodeId) {
         connectRequestedAt[peer.v] = now()
         try {

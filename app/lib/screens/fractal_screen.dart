@@ -35,6 +35,11 @@ class _FractalScreenState extends State<FractalScreen> {
   int? _ms;
   String? _error;
   int _grid = 8;
+
+  /// Work per pixel. Quick suits the emulator; on real phones Quick is too light to be worth sending over the radio
+  /// (a tile computes in ~10 ms but a round trip takes 100+ ms), so Heavy and Benchmark give each tile real work.
+  static const _details = {'Quick': 1500, 'Heavy': 20000, 'Benchmark': 60000};
+  String _detail = 'Heavy';
   bool _showOwners = true;
 
   @override
@@ -79,7 +84,8 @@ class _FractalScreenState extends State<FractalScreen> {
     }
   }
 
-  void _run() => widget.engine.fractalJob(width: _size, height: _size, tilesX: _grid, tilesY: _grid);
+  void _run() => widget.engine.fractalJob(
+      width: _size, height: _size, tilesX: _grid, tilesY: _grid, maxIter: _details[_detail]!);
 
   @override
   Widget build(BuildContext context) {
@@ -136,6 +142,17 @@ class _FractalScreenState extends State<FractalScreen> {
               ),
             ),
             Text('$_grid×$_grid'),
+          ]),
+          Row(children: [
+            const Text('Detail'),
+            const SizedBox(width: 12),
+            Expanded(
+              child: SegmentedButton<String>(
+                segments: [for (final d in _details.keys) ButtonSegment(value: d, label: Text(d))],
+                selected: {_detail},
+                onSelectionChanged: running ? null : (s) => setState(() => _detail = s.first),
+              ),
+            ),
           ]),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,

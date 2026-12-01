@@ -25,6 +25,8 @@ interface Transport {
     val events: Flow<TransportEvent>
     suspend fun startAdvertising()
     suspend fun startDiscovery()
+    /** Workers stop scanning once connected: discovery shares the radio and degrades live links (seen on real phones). */
+    suspend fun stopDiscovery() {}
     suspend fun connect(peer: NodeId)
     suspend fun send(peer: NodeId, bytes: ByteArray)
     suspend fun disconnect(peer: NodeId)

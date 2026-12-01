@@ -116,6 +116,9 @@ class Worker(
                 coordinator = e.peer
                 connecting = false
                 state = State.HANDSHAKE // wait for the coordinator's OFFER
+                // Measured on phones: scanning while connected competes for the radio and stalls the link.
+                // rediscover() starts scanning again if the coordinator is lost.
+                transport.stopDiscovery()
             }
             is TransportEvent.Disconnected -> when {
                 e.peer == coordinator -> lostCoordinator()
