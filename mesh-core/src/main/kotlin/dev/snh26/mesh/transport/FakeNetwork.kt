@@ -1,0 +1,154 @@
+package dev.snh26.mesh.transport
+
+import dev.snh26.mesh.transport.TransportEvent.Connected
+import dev.snh26.mesh.transport.TransportEvent.Disconnected
+import dev.snh26.mesh.transport.TransportEvent.Message
+import dev.snh26.mesh.transport.TransportEvent.PeerFound
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlin.random.Random
+
+/**
+ * Deterministic in-memory network for tests. Run it on a kotlinx-coroutines-test scope so that latency and
+ * timeouts use virtual time (a 10 s failover test finishes in milliseconds).
+ *
+ * Model (simple on purpose, and easy to explain):
+ * - each node has ONE radio: its outgoing messages are serialised at [Config.bytesPerSecond];
+ * - every message then takes latencyMean ± jitter to arrive;
+ * - each message is independently dropped with [Config.dropProbability];
+ * - [kill] silently removes a node (peers are NOT told, so heartbeats must detect it, like airplane mode).
+ * Must be used from a single-threaded dispatcher (the test dispatcher is).
+ */
+class FakeNetwork(
+    private val scope: CoroutineScope,
+    private val clock: () -> Long,
+    private val config: Config = Config(),
+    seed: Long = 42,
+) {
+    data class Config(
+        val latencyMeanMs: Long = 20,
+        val latencyJitterMs: Long = 5,
+        val dropProbability: Double = 0.0,
+        /** 0 = unlimited. */
+        val bytesPerSecond: Long = 0,
+    )
+
+    private val random = Random(seed)
+    private val nodes = linkedMapOf<NodeId, FakeTransport>()
+    private val dead = mutableSetOf<NodeId>()
+    private val advertising = mutableSetOf<NodeId>()
+    private val discovering = mutableSetOf<NodeId>()
+    private val connections = mutableSetOf<Pair<NodeId, NodeId>>() // stored in both directions
+    private var groups: Map<NodeId, Int> = emptyMap()
+    private val radioFreeAt = mutableMapOf<NodeId, Long>()
+
+    var delivered = 0
+        private set
+    var dropped = 0
+        private set
+
+    fun node(id: String): FakeTransport {
+        val t = FakeTransport(NodeId(id))
+        require(nodes.put(t.localId, t) == null) { "duplicate node $id" }
+        return t
+    }
+
+    fun kill(id: NodeId, notifyPeers: Boolean = false) {
+        dead += id
+        val peers = connections.filter { it.first == id }.map { it.second }
+        connections.removeAll { it.first == id || it.second == id }
+        if (notifyPeers) peers.forEach { nodes[it]?.emit(Disconnected(id)) }
+    }
+
+    fun revive(id: NodeId) {
+        dead -= id
+    }
+
+    /** Nodes in [a] can no longer reach nodes in [b] (and vice versa) until [heal]. */
+    fun partition(a: Set<NodeId>, b: Set<NodeId>) {
+        groups = a.associateWith { 1 } + b.associateWith { 2 }
+    }
+
+    fun heal() {
+        groups = emptyMap()
+    }
+
+    private fun reachable(a: NodeId, b: NodeId) =
+        a !in dead && b !in dead && (groups[a] ?: 0) == (groups[b] ?: 0)
+
+    private fun connected(a: NodeId, b: NodeId) = (a to b) in connections
+
+    private fun latency(): Long {
+        val j = config.latencyJitterMs
+        val jitter = if (j > 0) random.nextLong(-j, j + 1) else 0
+        return maxOf(0, config.latencyMeanMs + jitter)
+    }
+
+    private fun transmit(from: NodeId, to: NodeId, bytes: ByteArray) {
+        if (!reachable(from, to) || !connected(from, to)) {
+            dropped++
+            return
+        }
+        val now = clock()
+        val txMs = if (config.bytesPerSecond > 0) bytes.size * 1000L / config.bytesPerSecond else 0
+        val start = maxOf(now, radioFreeAt[from] ?: 0L)
+        radioFreeAt[from] = start + txMs
+        val arriveAt = start + txMs + latency()
+        val drop = random.nextDouble() < config.dropProbability
+        scope.launch {
+            delay(arriveAt - now)
+            // Re-check on arrival: the receiver may have died or been partitioned while the bytes were in flight.
+            if (drop || !reachable(from, to) || !connected(from, to)) {
+                dropped++
+                return@launch
+            }
+            delivered++
+            nodes.getValue(to).emit(Message(from, bytes))
+        }
+    }
+
+    inner class FakeTransport(override val localId: NodeId) : Transport {
+        private val channel = Channel<TransportEvent>(Channel.UNLIMITED)
+        override val events: Flow<TransportEvent> = channel.receiveAsFlow()
+
+        internal fun emit(e: TransportEvent) {
+            channel.trySend(e)
+        }
+
+        override suspend fun startAdvertising() {
+            advertising += localId
+            discovering.filter { it != localId && reachable(it, localId) }
+                .forEach { nodes.getValue(it).emit(PeerFound(localId)) }
+        }
+
+        override suspend fun startDiscovery() {
+            discovering += localId
+            advertising.filter { it != localId && reachable(localId, it) }.forEach { emit(PeerFound(it)) }
+        }
+
+        override suspend fun connect(peer: NodeId) {
+            if (!reachable(localId, peer)) return
+            val d = latency()
+            scope.launch {
+                delay(d)
+                if (!reachable(localId, peer)) return@launch
+                connections += localId to peer
+                connections += peer to localId
+                emit(Connected(peer))
+                nodes.getValue(peer).emit(Connected(localId))
+            }
+        }
+
+        override suspend fun send(peer: NodeId, bytes: ByteArray) = transmit(localId, peer, bytes)
+
+        override suspend fun disconnect(peer: NodeId) {
+            connections -= localId to peer
+            connections -= peer to localId
+            nodes[peer]?.emit(Disconnected(localId))
+        }
+    }
+}

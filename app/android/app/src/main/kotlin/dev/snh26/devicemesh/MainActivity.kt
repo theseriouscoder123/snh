@@ -1,0 +1,101 @@
+package dev.snh26.devicemesh
+
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import dev.snh26.devicemesh.engine.MeshEngine
+import dev.snh26.devicemesh.engine.Role
+import dev.snh26.devicemesh.engine.missing
+import dev.snh26.devicemesh.engine.nearbyRuntimePermissions
+import dev.snh26.devicemesh.engine.optionalPermissions
+import dev.snh26.devicemesh.engine.radioState
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Bridge between Flutter (all UI) and the native mesh engine.
+ * - MethodChannel "dev.snh26.devicemesh/engine": commands (start, stop, run job, diagnostics, status).
+ * - EventChannel  "dev.snh26.devicemesh/state": the engine state as a JSON string, twice a second.
+ */
+class MainActivity : FlutterActivity() {
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var stateJob: Job? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MeshEngine.init(this)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // demos and soak tests need the screen on
+        Log.i("SETUP", "SETUP app=devicemesh model=${Build.MANUFACTURER}_${Build.MODEL} sdk=${Build.VERSION.SDK_INT}")
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        MethodChannel(messenger, "dev.snh26.devicemesh/engine").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "status" -> {
+                    val r = radioState(this)
+                    result.success(
+                        mapOf(
+                            "missingPermissions" to missing(this, nearbyRuntimePermissions()),
+                            "bluetooth" to r.bluetooth, "wifi" to r.wifi, "location" to r.location,
+                            "model" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT,
+                        )
+                    )
+                }
+                "requestPermissions" -> {
+                    val ask = missing(this, nearbyRuntimePermissions() + optionalPermissions())
+                    if (ask.isNotEmpty()) ActivityCompat.requestPermissions(this, ask.toTypedArray(), 1)
+                    result.success(null) // Dart re-polls "status" every second
+                }
+                "openRadioSettings" -> {
+                    startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                    result.success(null)
+                }
+                "start" -> {
+                    val role = Role.valueOf(call.argument<String>("role")!!)
+                    MeshEngine.start(role, call.argument("name")!!, call.argument("pairingCode")!!, call.argument("rounds")!!)
+                    result.success(null)
+                }
+                "stop" -> { MeshEngine.stop(); result.success(null) }
+                "meshJob" -> { MeshEngine.meshJob(); result.success(null) }
+                "localJob" -> { MeshEngine.localJob(); result.success(null) }
+                "rttTest" -> { MeshEngine.rttTest(); result.success(null) }
+                "throughputTest" -> { MeshEngine.throughputTest(); result.success(null) }
+                "soakTest" -> { MeshEngine.soakTest(call.argument<Int>("minutes") ?: 10); result.success(null) }
+                else -> result.notImplemented()
+            }
+        }
+
+        EventChannel(messenger, "dev.snh26.devicemesh/state").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                stateJob?.cancel()
+                stateJob = uiScope.launch {
+                    while (isActive) {
+                        events.success(MeshEngine.snapshot())
+                        delay(500)
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                stateJob?.cancel()
+            }
+        })
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel() // the mesh session itself lives on in MeshEngine + MeshService
+        super.onDestroy()
+    }
+}

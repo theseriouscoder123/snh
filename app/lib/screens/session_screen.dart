@@ -1,0 +1,87 @@
+import 'package:flutter/material.dart';
+
+import '../engine/mesh_engine.dart';
+import '../engine/models.dart';
+import 'diagnostics_screen.dart';
+
+/// A running session: the coordinator sees its workers and runs jobs; a worker shows its contribution.
+class SessionScreen extends StatelessWidget {
+  const SessionScreen({super.key, required this.engine, required this.state});
+
+  final MeshEngine engine;
+  final MeshState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final isCoordinator = state.role == MeshRole.coordinator;
+    final idle = state.busy == null;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(isCoordinator ? 'Coordinator · ${state.name}' : 'Worker · ${state.name}'),
+        actions: [
+          IconButton(
+            tooltip: 'Diagnostics',
+            icon: const Icon(Icons.speed),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => DiagnosticsScreen(engine: engine),
+            )),
+          ),
+          IconButton(tooltip: 'Leave mesh', icon: const Icon(Icons.logout), onPressed: engine.stop),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (state.busy != null)
+            Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
+          if (isCoordinator) ...[
+            Text('Workers (${state.workers.length})', style: Theme.of(context).textTheme.titleMedium),
+            if (state.workers.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Text('Waiting for phones to join… open DeviceMesh on them and tap "Join a mesh".'),
+              ),
+            for (final w in state.workers) _WorkerTile(w),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: idle && state.workers.any((w) => w.status == WorkerStatus.alive) ? engine.meshJob : null,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Run job across the mesh'),
+            ),
+          ] else ...[
+            ListTile(
+              leading: Icon(state.connected ? Icons.link : Icons.link_off),
+              title: Text(state.connected ? 'Connected to coordinator' : 'Looking for a coordinator…'),
+            ),
+            ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _WorkerTile extends StatelessWidget {
+  const _WorkerTile(this.w);
+
+  final WorkerInfo w;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (color, label) = switch (w.status) {
+      WorkerStatus.alive => (Colors.green, 'alive'),
+      WorkerStatus.suspect => (Colors.orange, 'suspect'),
+      WorkerStatus.dead => (scheme.error, 'dead'),
+    };
+    return Card(
+      child: ListTile(
+        leading: Icon(Icons.smartphone, color: color),
+        title: Text(w.name),
+        subtitle: Text('${w.cores} cores · battery ${w.battery}%${w.charging ? ' ⚡' : ''} · '
+            'in flight ${w.inFlight} · done ${w.completed}'),
+        trailing: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+      ),
+    );
+  }
+}

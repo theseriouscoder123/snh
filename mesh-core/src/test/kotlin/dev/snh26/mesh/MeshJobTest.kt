@@ -1,0 +1,168 @@
+package dev.snh26.mesh
+
+import dev.snh26.mesh.job.HashTileExecutor
+import dev.snh26.mesh.job.SimulatedCostExecutor
+import dev.snh26.mesh.job.TileJob
+import dev.snh26.mesh.protocol.Capabilities
+import dev.snh26.mesh.protocol.FrameCodec
+import dev.snh26.mesh.transport.FakeNetwork
+import dev.snh26.mesh.transport.NodeId
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The four Block-1 tests from docs/04-spike-devicemesh.md, plus a security test.
+ * All timing is VIRTUAL time on the FakeNetwork. Printed numbers are tagged env=fake: they describe the
+ * simulated network parameters below, not real phones.
+ */
+class MeshJobTest {
+    private val goodKey = FrameCodec.keyFromPairingCode("482913")
+    private val inner = HashTileExecutor(rounds = 50)
+    private val costMs = 400L
+    private val tiles = 24
+
+    private fun caps() = Capabilities(8, 4096, hasCamera = true, hasMic = true, batteryPct = 80, charging = false, netType = "wifi")
+    private fun newJob() = TileJob("job1", Random(1).nextBytes(tiles * 64 * 1024), tiles)
+    private val benchOnly: (String) -> Unit = { if (it.startsWith("BENCH")) println(it) }
+
+    private class Mesh(val net: FakeNetwork, val coordinator: Coordinator, val workers: Map<NodeId, Worker>)
+
+    private fun TestScope.mesh(
+        workerCount: Int,
+        net: FakeNetwork.Config,
+        seed: Long = 7,
+        rogueKey: ByteArray? = null,
+    ): Mesh {
+        val clock = { testScheduler.currentTime }
+        val network = FakeNetwork(backgroundScope, clock, net, seed)
+        val c = Coordinator(network.node("C"), backgroundScope, FrameCodec(goodKey), MeshConfig(), clock, "fake", benchOnly)
+        val workers = (1..workerCount).associate { i ->
+            val t = network.node("W$i")
+            t.localId to Worker(t, backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(costMs, inner))
+        }.toMutableMap()
+        if (rogueKey != null) {
+            val t = network.node("ROGUE")
+            workers[t.localId] = Worker(t, backgroundScope, FrameCodec(rogueKey), ::caps, SimulatedCostExecutor(costMs, inner))
+        }
+        c.start()
+        workers.values.forEach { it.start() }
+        return Mesh(network, c, workers)
+    }
+
+    private suspend fun expected() = newJob().runLocally(inner)
+
+    @Test
+    fun fourNodesNoFaults_resultEqualsSingleNode() = runTest {
+        val m = mesh(workerCount = 3, net = FakeNetwork.Config())
+        val result = m.coordinator.runJob(newJob())
+
+        assertEquals(expected(), result)
+        assertTrue(m.coordinator.events.none { it is CoordinatorEvent.NodeDead })
+        assertEquals(3, m.coordinator.tasksCompletedBy().size, "every worker should get work")
+    }
+
+    @Test
+    fun workerKilledMidJob_jobCompletesViaMigration() = runTest {
+        val m = mesh(workerCount = 3, net = FakeNetwork.Config())
+        val victim = NodeId("W2")
+        val result = async { m.coordinator.runJob(newJob()) }
+
+        advanceTimeBy(1_500) // workers joined and busy
+        val killedAt = currentTime
+        m.net.kill(victim) // silent, like airplane mode: only missed heartbeats reveal it
+
+        assertEquals(expected(), result.await())
+        val dead = m.coordinator.events.filterIsInstance<CoordinatorEvent.NodeDead>().single()
+        val recovered = m.coordinator.events.filterIsInstance<CoordinatorEvent.RecoveryComplete>().single()
+        assertEquals(victim, dead.node)
+        assertTrue(dead.reassigned > 0, "victim should have had work in flight")
+
+        val detectMs = dead.at - killedAt
+        val recoveryMs = recovered.at - dead.at
+        println("BENCH spike=mesh env=fake metric=failover_detect_ms value=$detectMs hb_ms=1000 dead_after=5")
+        println("BENCH spike=mesh env=fake metric=failover_recovery_ms value=$recoveryMs reassigned=${dead.reassigned} cost_ms=$costMs")
+        // Dead after 5 missed 1 s heartbeats, counted from the LAST heartbeat (0-1 s before the kill), plus a 100 ms tick.
+        assertTrue(detectMs in 4_000..5_200, "detect=$detectMs")
+    }
+
+    @Test
+    fun tenPercentMessageDrop_jobStillCompletes() = runTest {
+        val m = mesh(workerCount = 3, net = FakeNetwork.Config(dropProbability = 0.10))
+        val result = m.coordinator.runJob(newJob())
+
+        assertEquals(expected(), result)
+        val retries = m.coordinator.events.count { it is CoordinatorEvent.TaskRetried }
+        println("BENCH spike=mesh env=fake metric=retries_at_10pct_drop value=$retries dropped=${m.net.dropped} delivered=${m.net.delivered}")
+        assertTrue(m.net.dropped > 0)
+        assertTrue(retries > 0, "drops of assignments/results must have triggered retries")
+    }
+
+    @Test
+    fun speedUpVsSingleNode_underSimulatedBandwidth() = runTest {
+        val net = FakeNetwork.Config(latencyMeanMs = 20, latencyJitterMs = 5, bytesPerSecond = 2_000_000)
+
+        val t0 = currentTime
+        newJob().runLocally(SimulatedCostExecutor(costMs, inner))
+        val singleMs = currentTime - t0
+
+        val m = mesh(workerCount = 3, net = net)
+        advanceTimeBy(500) // let workers join, so we time the job and not discovery
+        val t1 = currentTime
+        assertEquals(expected(), m.coordinator.runJob(newJob()))
+        val meshMs = currentTime - t1
+
+        val speedUp = singleMs.toDouble() / meshMs
+        println("BENCH spike=mesh env=fake metric=single_node_ms value=$singleMs tiles=$tiles cost_ms=$costMs")
+        println("BENCH spike=mesh env=fake metric=mesh_ms value=$meshMs workers=3 bw_Bps=2000000 tile_kb=64")
+        println("BENCH spike=mesh env=fake metric=speedup_x100 value=${(speedUp * 100).toInt()} workers=3")
+        assertTrue(speedUp > 2.0, "3 workers should beat one node clearly; got $speedUp")
+    }
+
+    @Test
+    fun pingMeasuresRoundTripAndTimesOutOnDeadNode() = runTest {
+        val m = mesh(workerCount = 1, net = FakeNetwork.Config(latencyMeanMs = 20, latencyJitterMs = 0))
+        advanceTimeBy(500)
+        assertEquals(40L, m.coordinator.ping(NodeId("W1")))
+        m.net.kill(NodeId("W1"))
+        assertEquals(null, m.coordinator.ping(NodeId("W1"), timeoutMs = 1_000))
+    }
+
+    @Test
+    fun workerRejoinsAfterBeingDisconnected_andTakesWorkAgain() = runTest {
+        val clock = { testScheduler.currentTime }
+        val net = FakeNetwork(backgroundScope, clock, FakeNetwork.Config())
+        val cT = net.node("C")
+        val c = Coordinator(cT, backgroundScope, FrameCodec(goodKey), MeshConfig(), clock, "fake")
+        val w = Worker(net.node("W1"), backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(costMs, inner))
+        c.start(); w.start()
+        advanceTimeBy(500)
+        assertEquals(NodeId("C"), w.connectedTo)
+
+        cT.disconnect(NodeId("W1")) // like Nearby's onDisconnected on the worker side
+        advanceTimeBy(100)
+        assertEquals(null, w.connectedTo)
+
+        advanceTimeBy(2_000) // back-off + rediscovery + reconnect + Hello
+        assertEquals(NodeId("C"), w.connectedTo, "worker should rejoin on its own")
+        assertEquals(expected(), c.runJob(newJob()))
+        assertEquals(tiles, w.tasksExecuted)
+    }
+
+    @Test
+    fun nodeWithWrongPairingCode_isRejectedAndGetsNoWork() = runTest {
+        val m = mesh(workerCount = 2, net = FakeNetwork.Config(), rogueKey = FrameCodec.keyFromPairingCode("000000"))
+        val result = m.coordinator.runJob(newJob())
+
+        assertEquals(expected(), result)
+        assertTrue(m.coordinator.events.any { it is CoordinatorEvent.Rejected && it.peer == NodeId("ROGUE") })
+        assertTrue(NodeId("ROGUE") !in m.coordinator.aliveWorkers)
+        assertEquals(0, m.workers.getValue(NodeId("ROGUE")).tasksExecuted)
+    }
+}

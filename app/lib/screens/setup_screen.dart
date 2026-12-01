@@ -1,0 +1,130 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../engine/mesh_engine.dart';
+import '../engine/models.dart';
+
+/// Permissions + radio checks, device name, pairing code, and the role choice.
+class SetupScreen extends StatefulWidget {
+  const SetupScreen({super.key, required this.engine});
+
+  final MeshEngine engine;
+
+  @override
+  State<SetupScreen> createState() => _SetupScreenState();
+}
+
+class _SetupScreenState extends State<SetupScreen> {
+  DeviceStatus? _status;
+  Timer? _poll;
+  final _name = TextEditingController();
+  final _code = TextEditingController(text: '482913');
+  final _rounds = TextEditingController(text: '300000');
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    // Radios can be toggled from quick settings at any time, so keep re-checking.
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+  }
+
+  Future<void> _refresh() async {
+    final s = await widget.engine.status();
+    if (!mounted) return;
+    setState(() {
+      if (_name.text.isEmpty) _name.text = s.model.replaceAll(' ', '');
+      _status = s;
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _name.dispose();
+    _code.dispose();
+    _rounds.dispose();
+    super.dispose();
+  }
+
+  void _start(MeshRole role) {
+    widget.engine.start(
+      role: role,
+      name: _name.text.trim(),
+      pairingCode: _code.text.trim(),
+      rounds: int.tryParse(_rounds.text) ?? 300000,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _status;
+    return Scaffold(
+      appBar: AppBar(title: const Text('DeviceMesh')),
+      body: s == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text('This phone', style: Theme.of(context).textTheme.titleMedium),
+                _Check('Permissions', s.missingPermissions.isEmpty,
+                    s.missingPermissions.isEmpty ? 'granted' : '${s.missingPermissions.length} missing'),
+                _Check('Bluetooth', s.bluetooth, s.bluetooth ? 'on' : 'off'),
+                _Check('Wi-Fi', s.wifi, s.wifi ? 'on' : 'off'),
+                if (s.locationNeeded) _Check('Location', s.location, s.location ? 'on' : 'off (needed on Android 12)'),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, children: [
+                  if (s.missingPermissions.isNotEmpty)
+                    FilledButton.tonal(onPressed: widget.engine.requestPermissions, child: const Text('Grant permissions')),
+                  if (!s.bluetooth || !s.wifi)
+                    FilledButton.tonal(onPressed: widget.engine.openRadioSettings, child: const Text('Open radio settings')),
+                ]),
+                const SizedBox(height: 16),
+                TextField(controller: _name, decoration: const InputDecoration(labelText: 'Device name')),
+                TextField(
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Pairing code (same on every phone)'),
+                ),
+                TextField(
+                  controller: _rounds,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Work per tile (hash rounds, same on every phone)'),
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: s.ready ? () => _start(MeshRole.coordinator) : null,
+                  icon: const Icon(Icons.hub),
+                  label: const Text('Start a mesh (coordinator)'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: s.ready ? () => _start(MeshRole.worker) : null,
+                  icon: const Icon(Icons.memory),
+                  label: const Text('Join a mesh (worker)'),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _Check extends StatelessWidget {
+  const _Check(this.label, this.ok, this.text);
+
+  final String label;
+  final bool ok;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(ok ? Icons.check_circle : Icons.error, color: ok ? Colors.green : Theme.of(context).colorScheme.error),
+      title: Text(label),
+      trailing: Text(text),
+    );
+  }
+}

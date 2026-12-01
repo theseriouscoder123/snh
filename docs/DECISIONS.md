@@ -1,0 +1,50 @@
+# Decisions log
+
+Newest first. One entry per meaningful decision: what was decided, why, and what we gave up.
+
+---
+
+## D-004 — Spike code becomes the baseline; LifeCache and the spike app are removed
+**Date:** 1 Dec 2026
+**Decision:** Keep `mesh-core` (tested engine) as the baseline. Delete everything LifeCache (modules, spike doc, downloaded
+Gemma model) and the Kotlin/Compose spike app `mesh-app`, whose Nearby transport, permission and radio code moved into the
+Flutter app. Spike-day plan deleted; the DeviceMesh spike plan is archived in `docs/spikes/`. Git history starts after this cleanup.
+**Why:** One project, one app to build, demo and explain. The spike numbers stay in `docs/spikes/RESULTS.md` as evidence.
+**Trade-off:** No git history of the spike itself; RESULTS.md and these decisions are the record.
+
+## D-003 — Android only
+**Date:** 1 Dec 2026
+**Decision:** The Flutter app targets Android only.
+**Why:** Nearby Connections and the native engine are Android; all test phones are Android.
+**Trade-off:** No iOS. An iOS node would need its own native engine (stated as a limitation).
+
+## D-002 — Flutter UI on top of the Kotlin engine
+**Date:** 1 Dec 2026
+**Decision:** All UI in Flutter. All mesh logic stays in Kotlin: `mesh-core` (pure JVM) plus a thin native layer
+(NearbyTransport, MeshEngine, foreground MeshService) in the Flutter app's Android side, bridged by one MethodChannel
+(commands) and one EventChannel (state JSON). mesh-core is consumed via a Gradle composite build, not copied.
+**Why:** Keeps the code that the spike tested and measured (16 JVM tests, real-phone numbers) instead of rewriting it in Dart,
+and avoids depending on a community Nearby plugin. Flutter gives a faster path to a polished UI.
+**Trade-off:** Two languages to explain; the bridge is an extra layer. The Flutter template pins AGP 9.0.1 / compileSdk 36,
+so `androidx.core` is held at 1.18.0 (1.19 needs AGP 9.1 + SDK 37).
+
+## D-001 — Chosen problem statement: DeviceMesh (SNH-AD-04)
+**Date:** 1 Dec 2026
+**Decision:** Build DeviceMesh. LifeCache (AD-05) is dropped without a spike.
+**Why:** The participant preferred this problem statement. Spike A evidence (`docs/spikes/RESULTS.md`):
+M1 core on a fake network retired (failover detected in 4.8 s, 2.87× simulated speed-up, survives 10 % drop);
+M2 three real phones stable for 10 min with 0 % ping loss once wireless adb was off;
+M3 partially retired: the same engine ran unchanged over Nearby, produced identical results, survived a mid-job kill
+and rejoined automatically.
+**Trade-offs accepted:** No measured comparison with LifeCache (the D-000 plan is not completed). Known open risk: the real
+mesh was 7.6 % *slower* than the Pixel alone (51.8 s vs 48.2 s) because the scheduler ignores per-phone speed. Fixing that
+(speed-aware scheduling, coordinator computes too, tail re-execution) is the first build priority.
+
+---
+
+## D-000 — Spike both candidates before choosing
+**Date:** 30 Nov 2026
+**Decision:** Run a 3–4 h spike on each of DeviceMesh (AD-04) and LifeCache (AD-05) on 1 Dec, then choose with a weighted matrix.
+**Why:** Both have high ceilings with different risks (physical multi-device networking vs on-device LLM + data fusion).
+Measured evidence beats guessing. DeviceMesh uses a fake network so core logic can be developed and tested without phones.
+**Trade-off:** Costs most of day 1 of 6.

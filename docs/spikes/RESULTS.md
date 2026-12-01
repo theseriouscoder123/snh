@@ -1,0 +1,56 @@
+# Spike results — 1 Dec 2026
+
+> Only measured numbers go here. Write "not measured" rather than estimating.
+
+## Spike A — DeviceMesh
+
+**Time spent:** Block 1 ___ · Block 2 ___ · Block 3 ___
+
+| Risk | Status (retired / partial / not) | Evidence |
+|---|---|---|
+| M1 core on fake network | **retired** | `./gradlew :mesh-core:test`: 10/10 green (4 required tests + rogue-node test + 4 codec tests + smoke). Coordinator, worker, capability registry, least-load scheduler, heartbeat failure detector, migration, idempotent results, HMAC pairing all built |
+| M2 real phones stable | **retired** (with a caveat) | 3 phones, 10-min soak #2: 0 % loss on both links. Caveat: wireless adb on the same phone breaks stability (soak #1), so demo/benchmarks must run with it off or over USB |
+| M3 same core over real transport | **partially retired** | Same Coordinator/Worker code ran unchanged over Nearby: correct results, work split, survived a kill, worker rejoined on its own. NOT shown: a speed-up (mesh 7.6 % slower than Pixel alone, see below) |
+
+Fake-network parameters (simulated, not phones): 1 coordinator + 3 workers, 24 tiles × 64 KB, 400 ms simulated compute per tile,
+heartbeat 1 s, dead after 5 missed. Speed-up test: one radio per node at 2 MB/s, latency 20 ± 5 ms. Seeded and deterministic.
+
+| Metric | Value |
+|---|---|
+| Fake: failover detect time | 4800 ms from kill (5018 ms since last heartbeat); expected ≈ 5 × 1 s heartbeat |
+| Fake: failover recovery time | 441 ms (2 orphaned tasks reassigned and finished after death declared) |
+| Fake: speed-up vs 1 node | 2.87× with 3 workers (9600 ms → 3338 ms); ceiling 3× |
+| Fake: 10 % message drop | job correct; 10 messages dropped, 6 task retries |
+| Fake: wrong pairing code | rejected, 0 tasks given to the rogue node |
+| Real: discovery / connect time | Pixel 8: 7397 ms / 3465 ms · A31: 2079 ms / 5567 ms (1 sample each; coordinator = M04) |
+| Real: RTT p50 / p95 | → A31: 96 / 331 ms (100/100 answered) · → Pixel 8: 168 / 1467 ms (98/100, 2 timeouts) |
+| Real: throughput 100 KB / 1 MB | → A31: median 495 / 1374 kB/s · → Pixel 8: median 383 / 513 kB/s (effective = payload ÷ round trip; 10 and 5 runs) |
+| Real: Pixel 8 tile job alone | 9260 ms for 24 tiles × 300k rounds (1 run) |
+| Real: drops in 10 min with N phones | Soak #1 (3 phones, 10:12–10:22): **A31** 7/376 pings lost, 1 dead episode (~3.5 s, at 10:21:58). **Pixel 8** 37/376 lost (9.8 %), 5 dead episodes + 15 suspect over the session (10:08–10:22), then a Nearby `onDisconnected` at 10:22:11 and no auto-rejoin. Gate **not met** in this run. Confound: Pixel uses wireless adb over the same Wi-Fi. (376 not 600 rounds because each lost ping waits 3 s.)<br>Soak #2 (10:30:40–10:40:40, same 3 phones, **Pixel wireless debugging OFF**, rejoin fix installed): **0/466 lost for both workers**, zero suspect/dead/disconnect events. Pre-set threshold (≤ 2 % loss, no unrecovered disconnect) **met**. One run each, so the evidence that wireless adb caused soak #1's flapping is A/B but not repeated. |
+| Real: disconnect detection time | Heartbeat detector: 5043 ms after last heartbeat (A31 airplane mode, Block 3). Nearby's own `onDisconnected` for that endpoint arrived ~48 s after the last heartbeat (15:29:22) |
+| Real job: survives node kill? | **Yes.** Kill run 67 523 ms, result `e1c7721d80d9` = no-fault mesh run = Pixel-alone run (all 3 identical). A31's 2 in-flight tiles reassigned. Side effect: Pixel was falsely declared dead 3 s later (missed 5 heartbeats while A31 vanished; back after 3 s), so recovery took 9.2 s / 20.1 s |
+| Real: tile job, 24 tiles × 1.5 M rounds | Pixel alone **48 189 ms** · mesh, no faults (M04 coordinates, Pixel + A31 compute) **51 834 ms** → mesh **7.6 % slower**. Split Pixel 18 / A31 6: A31 is roughly 4× slower per tile and the scheduler doesn't know it, so the job waits on A31's last tiles. Threshold "faster than Pixel alone" **not met** |
+
+**What fought back:**
+- Nearby BYTES payloads are capped at 32 KB (`MAX_BYTES_DATA_SIZE`), so 64 KB tiles and 1 MB tests needed fragmentation (added in mesh-core, unit-tested).
+- The official Nearby manifest snippet caps `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` at `maxSdkVersion=32`. On Android 14 (M04) and 17 (Pixel 8):
+  our Wi-Fi check crashed without `ACCESS_WIFI_STATE`, and Nearby 19.5.1 failed with `8033 MISSING_PERMISSION_CHANGE_WIFI_STATE`.
+  Fixed by declaring both for all SDKs. Android 12 (A31) was unaffected.
+- A failed Nearby call crashed the app; the mesh scope now logs errors instead.
+- Soak #1: the Pixel 8 link flapped (heartbeats missed for 3–5 s at a time) and finally disconnected; the worker then
+  never rejoined because it doesn't restart discovery after losing the coordinator (bug in our worker, not Nearby). Fixed + JVM test.
+- Block 3: the A31 rejoined at 15:28:52 while airplane mode was reported on, so at least one radio was still active
+  (likely Bluetooth: this Samsung lists bluetooth+wifi as toggleable in airplane mode). Not confirmed: an adb airplane toggle turned BT off.
+- Block 3: A31 link flapped for ~1.5 min right after setup (15:25:21–15:26:53; first connect took 35 s after an 8012 IO error),
+  then Nearby dropped it and the rejoin fix reconnected it. Cause unknown.
+- Losing one worker briefly stalled the other link (Pixel false-dead for 3 s). Unexplained; possibly the hub's radio reconfiguring.
+
+**Claude Code: autonomous vs needed the human:**
+
+## Spike B — LifeCache
+
+**Not run.** The participant chose DeviceMesh after Spike A (DECISIONS.md D-001), so no LifeCache numbers exist.
+
+## Decision matrix
+
+Not used: LifeCache was not spiked, so there was nothing to compare. The decision and its evidence are in `DECISIONS.md` D-001.

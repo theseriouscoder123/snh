@@ -1,0 +1,28 @@
+# Build
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Models (never commit)
+*.litertlm
+*.task
+*.tflite
+models/
+
+# Secrets
+*.keystore
+*.jks
+.env
+
+# Logs
+logs/
+*.log
+.kotlin/
+*.apk
+*.aab
