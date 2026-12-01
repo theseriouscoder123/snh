@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -19,7 +20,11 @@ class _SetupScreenState extends State<SetupScreen> {
   DeviceStatus? _status;
   Timer? _poll;
   final _name = TextEditingController();
-  final _code = TextEditingController(text: '482913');
+  // A fresh random code each time: a fixed default would let anyone with the app join (Phase 3).
+  final _code = TextEditingController(text: _randomCode());
+  bool _requireApproval = true;
+
+  static String _randomCode() => (Random.secure().nextInt(900000) + 100000).toString();
   final _rounds = TextEditingController(text: '300000');
 
   @override
@@ -48,12 +53,15 @@ class _SetupScreenState extends State<SetupScreen> {
     super.dispose();
   }
 
+  bool get _codeOk => RegExp(r'^\d{6,}$').hasMatch(_code.text.trim());
+
   void _start(MeshRole role) {
     widget.engine.start(
       role: role,
       name: _name.text.trim(),
       pairingCode: _code.text.trim(),
       rounds: int.tryParse(_rounds.text) ?? 300000,
+      requireApproval: _requireApproval,
     );
   }
 
@@ -85,7 +93,23 @@ class _SetupScreenState extends State<SetupScreen> {
                 TextField(
                   controller: _code,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Pairing code (same on every phone)'),
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: "Pairing code (workers type the coordinator's code)",
+                    errorText: _codeOk ? null : 'At least 6 digits',
+                    suffixIcon: IconButton(
+                      tooltip: 'New random code',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: () => setState(() => _code.text = _randomCode()),
+                    ),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Approve each phone that joins'),
+                  subtitle: const Text('Coordinator only. Compare the 4-digit code on both screens.'),
+                  value: _requireApproval,
+                  onChanged: (v) => setState(() => _requireApproval = v),
                 ),
                 TextField(
                   controller: _rounds,
@@ -94,13 +118,13 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
                 const SizedBox(height: 24),
                 FilledButton.icon(
-                  onPressed: s.ready ? () => _start(MeshRole.coordinator) : null,
+                  onPressed: s.ready && _codeOk ? () => _start(MeshRole.coordinator) : null,
                   icon: const Icon(Icons.hub),
                   label: const Text('Start a mesh (coordinator)'),
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
-                  onPressed: s.ready ? () => _start(MeshRole.worker) : null,
+                  onPressed: s.ready && _codeOk ? () => _start(MeshRole.worker) : null,
                   icon: const Icon(Icons.memory),
                   label: const Text('Join a mesh (worker)'),
                 ),

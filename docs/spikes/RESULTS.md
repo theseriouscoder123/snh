@@ -104,3 +104,29 @@ This verifies the full path Flutter → engine → executor → events → UI. T
   capabilities: a waiting job stayed stuck. Both fixed, each with a test.
 - The emulator (2 GB RAM) thrashed with the debug APK (load 40, ANR on focus); the release APK ran fine.
 - Fractal colours look noisy near the set boundary (palette jumps too far between neighbouring iteration counts) → Phase 4.
+
+## Phase 3 — security, privacy, robustness (1 Dec 2026, simulated only: `env=fake`)
+
+Every property has a JVM test in `mesh-core/src/test/.../SecurityTest.kt` (mesh-core 50/50 green). The attacker is modelled
+on the FakeNetwork: `tap` sees every byte on the air, `inject` replays or forges frames.
+
+| Property | Test shows |
+|---|---|
+| Confidentiality | During a job, no byte on the air contains the task input marker or heartbeat field names; only OFFER/JOIN/DATA wire types appear |
+| Integrity | Flipping any single byte of a sealed frame (header, ciphertext or tag) is rejected |
+| Replay | Every captured worker frame replayed to the coordinator is rejected; replayed task assignments don't run again; no duplicate results |
+| Reflection / cross-link / cross-session | A frame bounced back, moved to another phone's link, or carried into a new session fails |
+| Wrong pairing code | Rejected once, told "wrong pairing code", stops retrying (1 rejection in 15 s), never gets work |
+| Approval | Nobody gets work before Approve; both sides show the same verification code; a denied phone never returns; an approved phone that drops is re-admitted with no new request |
+| Data minimisation | After a job every worker holds 0 results / 0 bytes; when the coordinator vanishes mid-job workers hold nothing within 50 ms and queued tasks never run |
+| Fewer false "dead" | A phone whose radio stalls 2.5 s every 5 s, then once for 6 s: the old fixed detector declares it DEAD (false); the adaptive one doesn't |
+| Real deaths still caught | Steady link: DEAD in 4.0–5.2 s after a kill (unchanged). Jittery link: `detect_ms_jittery_adaptive=9100` (cap 10 s) |
+
+Phase 1 numbers re-run after the handshake was added (same simulated setup): fast + slow with speculation 8230 ms (was 8241),
+off 9817 ms (was 9854), coordinator computes + 2 workers 5006 ms (was 5017). The small shift comes from join timing, not
+from scheduling changes.
+
+Emulator check (release build, coordinator alone): app starts with a random pairing code and the approval switch; the
+coordinator screen shows "Encrypted session"; a 64-tile fractal job still completes. Worker-side approval and encryption
+over Nearby need two real phones (Phase 6).
+

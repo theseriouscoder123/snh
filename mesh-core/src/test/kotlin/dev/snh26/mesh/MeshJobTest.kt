@@ -4,7 +4,7 @@ import dev.snh26.mesh.job.HashTileExecutor
 import dev.snh26.mesh.job.SimulatedCostExecutor
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
-import dev.snh26.mesh.protocol.FrameCodec
+import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
 import dev.snh26.mesh.transport.NodeId
 import kotlinx.coroutines.async
@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
  * simulated network parameters below, not real phones.
  */
 class MeshJobTest {
-    private val goodKey = FrameCodec.keyFromPairingCode("482913")
+    private val goodKey = MeshSecret("482913")
     private val inner = HashTileExecutor(rounds = 50)
     private val costMs = 400L
     private val tiles = 24
@@ -42,7 +42,7 @@ class MeshJobTest {
         workerCount: Int = 0,
         net: FakeNetwork.Config,
         seed: Long = 7,
-        rogueKey: ByteArray? = null,
+        rogueKey: MeshSecret? = null,
         workerCosts: List<Long> = List(workerCount) { costMs },
         localCostMs: Long? = null,
         config: MeshConfig = MeshConfig(),
@@ -50,14 +50,14 @@ class MeshJobTest {
         val clock = { testScheduler.currentTime }
         val network = FakeNetwork(backgroundScope, clock, net, seed)
         val local = localCostMs?.let { LocalCompute(caps(), SimulatedCostExecutor(it, inner)) }
-        val c = Coordinator(network.node("C"), backgroundScope, FrameCodec(goodKey), config, clock, "fake", benchOnly, local)
+        val c = Coordinator(network.node("C"), backgroundScope, goodKey, config, clock, "fake", benchOnly, local)
         val workers = workerCosts.withIndex().associate { (i, cost) ->
             val t = network.node("W${i + 1}")
-            t.localId to Worker(t, backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(cost, inner), config, clock = clock)
+            t.localId to Worker(t, backgroundScope, goodKey, ::caps, SimulatedCostExecutor(cost, inner), config, clock = clock)
         }.toMutableMap()
         if (rogueKey != null) {
             val t = network.node("ROGUE")
-            workers[t.localId] = Worker(t, backgroundScope, FrameCodec(rogueKey), ::caps, SimulatedCostExecutor(costMs, inner), clock = clock)
+            workers[t.localId] = Worker(t, backgroundScope, rogueKey, ::caps, SimulatedCostExecutor(costMs, inner), clock = clock)
         }
         c.start()
         workers.values.forEach { it.start() }
@@ -168,8 +168,8 @@ class MeshJobTest {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock, FakeNetwork.Config())
         val cT = net.node("C")
-        val c = Coordinator(cT, backgroundScope, FrameCodec(goodKey), MeshConfig(), clock, "fake")
-        val w = Worker(net.node("W1"), backgroundScope, FrameCodec(goodKey), ::caps, SimulatedCostExecutor(costMs, inner))
+        val c = Coordinator(cT, backgroundScope, goodKey, MeshConfig(), clock, "fake")
+        val w = Worker(net.node("W1"), backgroundScope, goodKey, ::caps, SimulatedCostExecutor(costMs, inner))
         c.start(); w.start()
         advanceTimeBy(500)
         assertEquals(NodeId("C"), w.connectedTo)
@@ -186,7 +186,7 @@ class MeshJobTest {
 
     @Test
     fun nodeWithWrongPairingCode_isRejectedAndGetsNoWork() = runTest {
-        val m = mesh(workerCount = 2, net = FakeNetwork.Config(), rogueKey = FrameCodec.keyFromPairingCode("000000"))
+        val m = mesh(workerCount = 2, net = FakeNetwork.Config(), rogueKey = MeshSecret("000000"))
         val result = m.coordinator.runJob(newJob())
 
         assertEquals(expected(), result)

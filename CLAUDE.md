@@ -20,7 +20,7 @@ Chosen on 1 Dec after the spike (see `docs/DECISIONS.md` D-001). The spike's mea
 - **Flutter** = all UI (`app/lib`). Android only.
 - **Kotlin engine** = all mesh logic, running natively in the Flutter app's Android side:
   - `mesh-core/` (root Gradle build): pure Kotlin/JVM, **NO Android imports**. Transport interface, FakeNetwork,
-    protocol + HMAC codec, fragmentation, Coordinator (registry, scheduler, failure detector, migration, aggregator), Worker.
+    protocol, security (per-link AES-GCM keys from the pairing code, replay window, join approval), fragmentation, Coordinator (registry, scheduler, failure detector, migration, aggregator), Worker.
   - `app/android/app/src/main/kotlin/dev/snh26/devicemesh/`: `engine/NearbyTransport` (Nearby Connections),
     `engine/MeshEngine` (session singleton), `engine/MeshService` (foreground service), `MainActivity` (platform channels).
   - The app consumes mesh-core through a **Gradle composite build** (`includeBuild("../..")` in `app/android/settings.gradle.kts`).

@@ -45,6 +45,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _deleteCopies(_photos);
     _search.dispose();
     super.dispose();
   }
@@ -71,16 +72,30 @@ class _PhotoScreenState extends State<PhotoScreen> {
     }
   }
 
+  /// Data minimisation: image_picker hands us private copies in this app's cache. Delete them once they're off the
+  /// screen, so analysed photos don't pile up on the coordinator. The originals in the gallery are never touched.
+  static void _deleteCopies(Iterable<_Photo> photos) {
+    for (final p in photos) {
+      if (!p.path.contains('/dev.snh26.devicemesh/cache/')) continue;
+      File(p.path).delete().ignore();
+    }
+  }
+
+  void _replacePhotos(List<_Photo> fresh) {
+    _deleteCopies(_photos.where((p) => p.outcome != null));
+    setState(() => _photos = [..._photos.where((p) => p.outcome == null), ...fresh]);
+  }
+
   Future<void> _pick() async {
     final picked = await _picker.pickMultiImage();
     if (picked.isEmpty) return;
-    setState(() => _photos = [..._photos.where((p) => p.outcome == null), ...picked.map((x) => _Photo(x.path))]);
+    _replacePhotos([for (final x in picked) _Photo(x.path)]);
   }
 
   Future<void> _take() async {
     final shot = await _picker.pickImage(source: ImageSource.camera);
     if (shot == null) return;
-    setState(() => _photos = [..._photos.where((p) => p.outcome == null), _Photo(shot.path)]);
+    _replacePhotos([_Photo(shot.path)]);
   }
 
   void _analyse() {

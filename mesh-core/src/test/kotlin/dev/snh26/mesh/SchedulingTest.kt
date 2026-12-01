@@ -4,7 +4,7 @@ import dev.snh26.mesh.job.HashTileExecutor
 import dev.snh26.mesh.job.SimulatedCostExecutor
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
-import dev.snh26.mesh.protocol.FrameCodec
+import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
 import dev.snh26.mesh.transport.NodeId
 import kotlinx.coroutines.async
@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
  * All numbers printed are env=fake (simulated).
  */
 class SchedulingTest {
-    private val key = FrameCodec.keyFromPairingCode("482913")
+    private val key = MeshSecret("482913")
     private val inner = HashTileExecutor(rounds = 50)
     private val tiles = 24
     private val fast = 400L
@@ -41,10 +41,10 @@ class SchedulingTest {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock, realisticNet, seed = 11)
         val local = localCost?.let { LocalCompute(caps(), SimulatedCostExecutor(it, inner)) }
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), config, clock, "fake", local = local)
+        val c = Coordinator(net.node("C"), backgroundScope, key, config, clock, "fake", local = local)
         val ws = workerCosts.withIndex().associate { (i, cost) ->
             val t = net.node("W${i + 1}")
-            t.localId to Worker(t, backgroundScope, FrameCodec(key), ::caps, SimulatedCostExecutor(cost, inner), config, clock = clock)
+            t.localId to Worker(t, backgroundScope, key, ::caps, SimulatedCostExecutor(cost, inner), config, clock = clock)
         }
         c.start()
         ws.values.forEach { it.start() }

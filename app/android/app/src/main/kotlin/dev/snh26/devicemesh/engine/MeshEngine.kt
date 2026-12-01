@@ -22,7 +22,8 @@ import dev.snh26.mesh.job.PhotoAnalysis
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
-import dev.snh26.mesh.protocol.FrameCodec
+import dev.snh26.mesh.security.MeshSecret
+import dev.snh26.mesh.transport.NodeId
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,9 @@ object MeshEngine {
     private var worker: Worker? = null
     private var role: Role? = null
     private var deviceName = ""
+    /** Shown on the coordinator's screen so people can type it on their phones. Never logged. */
+    private var pairingCode = ""
+    private var requireApproval = false
     private var rounds = 0
     private var executors: Executors? = null
 
@@ -103,27 +107,30 @@ object MeshEngine {
     }
 
 
-    fun start(role: Role, name: String, pairingCode: String, rounds: Int) {
+    fun start(role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean) {
         if (this.role != null) return
         this.role = role
         deviceName = name
         this.rounds = rounds
+        this.pairingCode = pairingCode
+        this.requireApproval = requireApproval
         val t = NearbyTransport(app, name, ::log)
-        val codec = FrameCodec(FrameCodec.keyFromPairingCode(pairingCode))
+        val secret = MeshSecret(pairingCode)
+        val config = MeshConfig(requireApproval = requireApproval)
         transport = t
         val ex = Executors(app, rounds)
         executors = ex
         ContextCompat.startForegroundService(app, Intent(app, MeshService::class.java))
-        log("SETUP role=$role name=$name rounds=$rounds")
+        log("SETUP role=$role name=$name rounds=$rounds approval=$requireApproval")
         scope.launch {
             when (role) {
                 // The coordinator phone computes too (Phase 1): it's often the fastest phone in the room.
                 Role.COORDINATOR -> coordinator = Coordinator(
-                    t, scope, codec, MeshConfig(), ::clock, "real", ::log,
+                    t, scope, secret, config, ::clock, "real", ::log,
                     local = LocalCompute(::capabilities, ex.byKind), localName = name,
                     onTaskDone = ::onTaskDone,
                 ).also { it.start() }
-                Role.WORKER -> worker = Worker(t, scope, codec, ::capabilities, ex.byKind, MeshConfig(), ::log).also { it.start() }
+                Role.WORKER -> worker = Worker(t, scope, secret, ::capabilities, ex.byKind, config, ::log).also { it.start() }
             }
         }
     }
@@ -140,6 +147,10 @@ object MeshEngine {
         app.stopService(Intent(app, MeshService::class.java))
         log("MESH stopped")
     }
+
+    /** The coordinator's user approved / declined a phone that asked to join (see MeshConfig.requireApproval). */
+    fun approve(id: String) = scope.launch { coordinator?.approve(NodeId(id)) }
+    fun deny(id: String) = scope.launch { coordinator?.deny(NodeId(id)) }
 
     private fun action(label: String, block: suspend Coordinator.() -> Unit) {
         val c = coordinator ?: return
@@ -307,6 +318,11 @@ object MeshEngine {
                     .put("kinds", JSONArray(w.caps.kinds))
             )
         }
+        val pending = JSONArray()
+        coordinator?.pendingJoins()?.forEach { p ->
+            pending.put(JSONObject().put("id", p.id.v).put("name", p.name).put("verifyCode", p.verifyCode).put("cores", p.caps.cpuCores))
+        }
+        val held = worker?.heldData()
         val log = synchronized(logLines) { JSONArray(logLines.toList()) }
         JSONObject()
             .put("role", role?.name ?: JSONObject.NULL)
@@ -315,6 +331,15 @@ object MeshEngine {
             .put("connected", worker?.connectedTo != null)
             .put("tasksExecuted", worker?.tasksExecuted ?: 0)
             .put("workers", workers)
+            .put("pendingJoins", pending)
+            .put("pairingCode", if (role == Role.COORDINATOR) pairingCode else JSONObject.NULL)
+            .put("requireApproval", requireApproval)
+            .put("workerState", worker?.state?.name ?: JSONObject.NULL)
+            .put("verifyCode", worker?.verifyCode ?: JSONObject.NULL)
+            .put("lastError", worker?.lastError ?: JSONObject.NULL)
+            .put("heldResults", held?.cachedResults ?: 0)
+            .put("heldBytes", held?.cachedBytes ?: 0)
+            .put("runningTasks", held?.running ?: 0)
             .put("log", log)
             .toString()
     }

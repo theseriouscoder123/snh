@@ -34,4 +34,29 @@ void main() {
     expect(st(31).ready, isFalse);
     expect(st(34).ready, isTrue);
   });
+
+  test('parses join requests, pairing code and worker security state', () {
+    final c = MeshState.fromJson(jsonDecode('''
+      {"role":"COORDINATOR","workers":[],"log":[],"pairingCode":"731904","requireApproval":true,
+       "pendingJoins":[{"id":"AB12","name":"GalaxyA31","verifyCode":"0472","cores":8}]}''') as Map<String, dynamic>);
+    expect(c.pairingCode, '731904');
+    expect(c.requireApproval, isTrue);
+    expect(c.pendingJoins.single.name, 'GalaxyA31');
+    expect(c.pendingJoins.single.verifyCode, '0472');
+
+    final w = MeshState.fromJson(jsonDecode('''
+      {"role":"WORKER","workers":[],"log":[],"workerState":"AWAITING_APPROVAL","verifyCode":"0472",
+       "heldResults":2,"heldBytes":4096,"runningTasks":1}''') as Map<String, dynamic>);
+    expect(w.workerState, WorkerJoinState.awaitingApproval);
+    expect(w.verifyCode, '0472');
+    expect(w.heldResults, 2);
+    expect(w.heldBytes, 4096);
+    expect(w.runningTasks, 1);
+
+    final denied = MeshState.fromJson(jsonDecode(
+        '{"role":"WORKER","workerState":"DENIED","lastError":"wrong pairing code"}') as Map<String, dynamic>);
+    expect(denied.workerState, WorkerJoinState.denied);
+    expect(denied.lastError, 'wrong pairing code');
+    expect(denied.pendingJoins, isEmpty);
+  });
 }

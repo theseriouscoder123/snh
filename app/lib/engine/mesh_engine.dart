@@ -41,15 +41,21 @@ class MeshEngine {
     required String name,
     required String pairingCode,
     required int rounds,
+    bool requireApproval = true,
   }) =>
       _methods.invokeMethod('start', {
         'role': role.name.toUpperCase(),
         'name': name,
         'pairingCode': pairingCode,
         'rounds': rounds,
+        'requireApproval': requireApproval,
       });
 
   Future<void> stop() => _methods.invokeMethod('stop');
+
+  /// Coordinator: let a waiting phone in, or turn it away.
+  Future<void> approve(String id) => _methods.invokeMethod('approve', {'id': id});
+  Future<void> deny(String id) => _methods.invokeMethod('deny', {'id': id});
   Future<void> meshJob() => _methods.invokeMethod('meshJob');
   Future<void> localJob() => _methods.invokeMethod('localJob');
   Future<void> rttTest() => _methods.invokeMethod('rttTest');

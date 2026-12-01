@@ -4,6 +4,32 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-008 — Security: per-link AES-GCM from a pairing code, approval of joiners, data minimisation, adaptive detector
+**Date:** 1 Dec 2026
+**Decision:**
+- *Keys:* pairing code → PBKDF2 (20k iterations, **random salt per session**) → session key → HMAC with both phones'
+  random nonces → **per-link key**. Each frame is AES-256-GCM with nonce = (direction, sequence number). The receiver keeps
+  a 64-frame replay window per link (checked only after authentication).
+- *Handshake:* coordinator sends OFFER (salt, nonce) on connect; worker answers JOIN (its nonce + encrypted Hello). If the
+  Hello doesn't decrypt, it's a wrong pairing code: the phone is told once and disconnected, and stops retrying.
+- *Approval (on by default in the app):* an authenticated phone waits until the coordinator's user taps Approve. Both phones
+  show a 4-digit verification code derived from the link key, so the user knows which physical phone is asking (names are
+  self-declared). A phone approved earlier in the session is re-admitted after a drop without another tap.
+- *Data minimisation:* workers keep results only until JobDone (resend on loss without recomputing), drop all queued and
+  running work and cached data when the coordinator is lost, and show what they hold. The coordinator deletes image_picker's
+  photo copies when they leave the screen. Logs never contain task data or the pairing code.
+- *Fewer false "dead" calls:* PeerLost no longer kills a connected phone; any authenticated frame counts as liveness; a
+  SUSPECT phone is pinged before the verdict; the suspect threshold is 2× the phone's recent peak heartbeat gap (decaying
+  2 % per beat), never below the fixed 3 s / 5 s and capped so DEAD comes within 10 s.
+- The app's default pairing code is random (6+ digits), not a fixed value.
+**Why:** The PS asks for security controls; the spike's HMAC codec had a fixed salt, no confidentiality and no replay
+protection (noted as limits in its own comments). The detector change targets the measured Pixel behaviour (RTT p95 1.5 s).
+Only the JDK's `javax.crypto` is used: no new dependency, standard primitives, easy to explain.
+**Trade-offs / limits:** A short code shared out loud can be brute-forced *offline* by someone who records a handshake
+(a PAKE such as SPAKE2 would fix that; out of scope). Approval mitigates someone who merely knows the code. On jittery links
+detection can take up to 10 s instead of 5 s (speculation still copies a SUSPECT phone's tasks after 3 s). No forward secrecy
+beyond per-session salts. Nearby Connections also encrypts its own link underneath; we don't rely on it.
+
 ## D-007 — Typed tasks + capability negotiation; gateway is allow-listed, not a proxy
 **Date:** 1 Dec 2026
 **Decision:** Every job has a kind. Each phone advertises the kinds it can run *right now* in every heartbeat (FETCH only

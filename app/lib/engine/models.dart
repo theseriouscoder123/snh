@@ -55,6 +55,38 @@ class WorkerInfo {
 
 enum MeshRole { coordinator, worker }
 
+/// A phone that has the right pairing code and is waiting for the coordinator's user to approve it.
+class PendingJoin {
+  const PendingJoin({required this.id, required this.name, required this.verifyCode, required this.cores});
+
+  final String id;
+  final String name;
+
+  /// 4 digits shown on both phones: compare them before tapping Approve.
+  final String verifyCode;
+  final int cores;
+
+  factory PendingJoin.fromJson(Map<String, dynamic> j) => PendingJoin(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        verifyCode: j['verifyCode'] as String,
+        cores: j['cores'] as int? ?? 0,
+      );
+}
+
+/// Worker join progress (mirrors Worker.State in mesh-core).
+enum WorkerJoinState { searching, connecting, handshake, awaitingApproval, active, denied }
+
+WorkerJoinState? _joinState(String? s) => switch (s) {
+      'SEARCHING' => WorkerJoinState.searching,
+      'CONNECTING' => WorkerJoinState.connecting,
+      'HANDSHAKE' => WorkerJoinState.handshake,
+      'AWAITING_APPROVAL' => WorkerJoinState.awaitingApproval,
+      'ACTIVE' => WorkerJoinState.active,
+      'DENIED' => WorkerJoinState.denied,
+      _ => null,
+    };
+
 class MeshState {
   const MeshState({
     this.role,
@@ -64,6 +96,15 @@ class MeshState {
     this.tasksExecuted = 0,
     this.workers = const [],
     this.log = const [],
+    this.pendingJoins = const [],
+    this.pairingCode,
+    this.requireApproval = false,
+    this.workerState,
+    this.verifyCode,
+    this.lastError,
+    this.heldResults = 0,
+    this.heldBytes = 0,
+    this.runningTasks = 0,
   });
 
   final MeshRole? role;
@@ -78,6 +119,23 @@ class MeshState {
   final List<WorkerInfo> workers;
   final List<String> log;
 
+  /// Coordinator only: phones waiting for Approve / Deny.
+  final List<PendingJoin> pendingJoins;
+
+  /// Coordinator only: the code other phones must type, and whether each join needs a tap.
+  final String? pairingCode;
+  final bool requireApproval;
+
+  /// Worker only: join progress, the code to compare with the coordinator, and why joining failed.
+  final WorkerJoinState? workerState;
+  final String? verifyCode;
+  final String? lastError;
+
+  /// Worker only (data minimisation, made visible): what this phone holds for the mesh right now.
+  final int heldResults;
+  final int heldBytes;
+  final int runningTasks;
+
   bool get running => role != null;
 
   factory MeshState.fromJson(Map<String, dynamic> j) => MeshState(
@@ -90,6 +148,18 @@ class MeshState {
           for (final w in (j['workers'] as List? ?? const [])) WorkerInfo.fromJson(Map<String, dynamic>.from(w as Map)),
         ],
         log: [for (final l in (j['log'] as List? ?? const [])) l as String],
+        pendingJoins: [
+          for (final p in (j['pendingJoins'] as List? ?? const []))
+            PendingJoin.fromJson(Map<String, dynamic>.from(p as Map)),
+        ],
+        pairingCode: j['pairingCode'] as String?,
+        requireApproval: j['requireApproval'] as bool? ?? false,
+        workerState: _joinState(j['workerState'] as String?),
+        verifyCode: j['verifyCode'] as String?,
+        lastError: j['lastError'] as String?,
+        heldResults: j['heldResults'] as int? ?? 0,
+        heldBytes: j['heldBytes'] as int? ?? 0,
+        runningTasks: j['runningTasks'] as int? ?? 0,
       );
 }
 

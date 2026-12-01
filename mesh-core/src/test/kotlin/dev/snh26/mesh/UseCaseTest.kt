@@ -10,7 +10,7 @@ import dev.snh26.mesh.job.SimulatedCostExecutor
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.protocol.Capabilities
-import dev.snh26.mesh.protocol.FrameCodec
+import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
 import dev.snh26.mesh.transport.NodeId
 import kotlinx.coroutines.async
@@ -23,7 +23,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class UseCaseTest {
-    private val key = FrameCodec.keyFromPairingCode("482913")
+    private val key = MeshSecret("482913")
     private fun caps(vararg kinds: String) =
         Capabilities(8, 4096, hasCamera = true, hasMic = true, batteryPct = 80, charging = false, netType = "wifi", kinds = kinds.toList())
 
@@ -51,10 +51,10 @@ class UseCaseTest {
     fun mandelbrotJobAcrossTheMeshEqualsLocalRender() = runTest {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock)
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), clock = clock, env = "fake")
+        val c = Coordinator(net.node("C"), backgroundScope, key, clock = clock, env = "fake")
         val kinds = arrayOf(TaskKinds.MANDELBROT)
         val ws = (1..3).map { i ->
-            Worker(net.node("W$i"), backgroundScope, FrameCodec(key), { caps(*kinds) },
+            Worker(net.node("W$i"), backgroundScope, key, { caps(*kinds) },
                 mapOf(TaskKinds.MANDELBROT to Mandelbrot.executor), clock = clock)
         }
         c.start(); ws.forEach { it.start() }
@@ -70,11 +70,11 @@ class UseCaseTest {
     fun fetchTasksOnlyGoToThePhoneWithInternet() = runTest {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock)
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), clock = clock, env = "fake")
+        val c = Coordinator(net.node("C"), backgroundScope, key, clock = clock, env = "fake")
         val fakeHttp = Gateway.executor({ _ -> 204 to "" }, clock)
-        val gateway = Worker(net.node("GW"), backgroundScope, FrameCodec(key), { caps(TaskKinds.HASH, TaskKinds.FETCH) },
+        val gateway = Worker(net.node("GW"), backgroundScope, key, { caps(TaskKinds.HASH, TaskKinds.FETCH) },
             mapOf(TaskKinds.FETCH to fakeHttp), clock = clock)
-        val offline = Worker(net.node("OFF"), backgroundScope, FrameCodec(key), { caps(TaskKinds.HASH) },
+        val offline = Worker(net.node("OFF"), backgroundScope, key, { caps(TaskKinds.HASH) },
             mapOf(TaskKinds.FETCH to fakeHttp), clock = clock) // has the code, but doesn't advertise internet
         c.start(); gateway.start(); offline.start()
 
@@ -88,9 +88,9 @@ class UseCaseTest {
     fun jobWaitsUntilAPhoneGainsTheCapability() = runTest {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock)
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), clock = clock, env = "fake")
+        val c = Coordinator(net.node("C"), backgroundScope, key, clock = clock, env = "fake")
         var online = false // flips later, like a phone getting mobile data back; heartbeats carry the new kinds
-        val w = Worker(net.node("W"), backgroundScope, FrameCodec(key),
+        val w = Worker(net.node("W"), backgroundScope, key,
             { if (online) caps(TaskKinds.FETCH) else caps(TaskKinds.HASH) },
             mapOf(TaskKinds.FETCH to Gateway.executor({ _ -> 204 to "" }, clock)), clock = clock)
         c.start(); w.start()
@@ -111,8 +111,8 @@ class UseCaseTest {
         val net = FakeNetwork(backgroundScope, clock)
         var localRan = 0
         val local = LocalCompute({ caps(TaskKinds.HASH) }, mapOf(TaskKinds.FETCH to TaskExecutor { localRan++; ByteArray(0) }))
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), clock = clock, env = "fake", local = local)
-        val gw = Worker(net.node("GW"), backgroundScope, FrameCodec(key), { caps(TaskKinds.FETCH) },
+        val c = Coordinator(net.node("C"), backgroundScope, key, clock = clock, env = "fake", local = local)
+        val gw = Worker(net.node("GW"), backgroundScope, key, { caps(TaskKinds.FETCH) },
             mapOf(TaskKinds.FETCH to SimulatedCostExecutor(100, Gateway.executor({ _ -> 204 to "" }, clock))), clock = clock)
         c.start(); gw.start()
         c.run(Gateway.job("g", List(4) { GatewayRequest.InternetCheck }))
@@ -129,7 +129,7 @@ class UseCaseTest {
             { if (online) caps(TaskKinds.FETCH) else caps(TaskKinds.HASH) },
             mapOf(TaskKinds.FETCH to Gateway.executor({ _ -> 204 to "" }, clock)),
         )
-        val c = Coordinator(net.node("C"), backgroundScope, FrameCodec(key), clock = clock, env = "fake", local = local)
+        val c = Coordinator(net.node("C"), backgroundScope, key, clock = clock, env = "fake", local = local)
         c.start()
         val job = async { c.run(Gateway.job("g", listOf(GatewayRequest.InternetCheck))) }
         advanceTimeBy(2_000)

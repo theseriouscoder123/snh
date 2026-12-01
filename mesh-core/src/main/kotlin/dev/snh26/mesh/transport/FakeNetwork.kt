@@ -48,6 +48,19 @@ class FakeNetwork(
 
     var delivered = 0
         private set
+
+    /** Test hook: sees every message put on the air (an eavesdropper). */
+    var tap: ((from: NodeId, to: NodeId, bytes: ByteArray) -> Unit)? = null
+
+    /** Test hook: an attacker injects raw bytes that appear to come from [from] (e.g. replaying a captured frame). */
+    fun inject(from: NodeId, to: NodeId, bytes: ByteArray) {
+        nodes.getValue(to).emit(Message(from, bytes))
+    }
+
+    /** The node's radio is busy for [ms] (e.g. a big transfer): its outgoing messages queue up, then go out in order. */
+    fun stallRadio(id: NodeId, ms: Long) {
+        radioFreeAt[id] = maxOf(radioFreeAt[id] ?: 0L, clock() + ms)
+    }
     var dropped = 0
         private set
 
@@ -89,6 +102,7 @@ class FakeNetwork(
     }
 
     private fun transmit(from: NodeId, to: NodeId, bytes: ByteArray) {
+        tap?.invoke(from, to, bytes)
         if (!reachable(from, to) || !connected(from, to)) {
             dropped++
             return

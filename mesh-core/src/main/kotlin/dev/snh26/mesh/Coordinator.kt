@@ -5,15 +5,22 @@ import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Capabilities
+import dev.snh26.mesh.protocol.Denied
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
 import dev.snh26.mesh.protocol.Hello
+import dev.snh26.mesh.protocol.JobDone
 import dev.snh26.mesh.protocol.Ping
 import dev.snh26.mesh.protocol.Pong
+import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.TaskCancel
-import dev.snh26.mesh.protocol.TaskResult
+import dev.snh26.mesh.protocol.Welcome
+import dev.snh26.mesh.security.MeshSecret
+import dev.snh26.mesh.security.Role
+import dev.snh26.mesh.security.SecureLink
+import dev.snh26.mesh.security.Wire
 import dev.snh26.mesh.transport.NodeId
 import dev.snh26.mesh.transport.Transport
 import dev.snh26.mesh.transport.TransportEvent
@@ -40,6 +47,15 @@ data class MeshConfig(
     /** Weight of the newest sample in each phone's moving-average task time. */
     val speedAlpha: Double = 0.3,
     val tickMs: Long = 100,
+    /** A phone with the right pairing code still waits until the coordinator's user taps Approve. */
+    val requireApproval: Boolean = false,
+    /**
+     * Fewer false "dead" calls on jittery links: a phone is suspected only after 2x the longest heartbeat gap it showed
+     * recently (a slowly decaying peak), never below the fixed thresholds above and never later than [maxDeadAfterMs]
+     * for DEAD. A steady link keeps the fixed 3 s / 5 s, so detection there is as fast as before.
+     */
+    val adaptiveFailureDetector: Boolean = true,
+    val maxDeadAfterMs: Long = 10_000,
 )
 
 enum class NodeStatus { ALIVE, SUSPECT, DEAD }
@@ -64,6 +80,9 @@ sealed interface CoordinatorEvent {
     data class JobCompleted(val jobId: String, override val at: Long) : CoordinatorEvent
     /** No phone in the mesh can run this kind right now; the job waits until one joins or gains the capability. */
     data class NoCapablePhone(val kind: String, override val at: Long) : CoordinatorEvent
+    /** A phone with the right pairing code asks to join; the user compares [verifyCode] on both screens. */
+    data class JoinRequested(val node: NodeId, val name: String, val verifyCode: String, override val at: Long) : CoordinatorEvent
+    data class JoinDenied(val node: NodeId, override val at: Long) : CoordinatorEvent
 }
 
 /**
@@ -84,7 +103,7 @@ sealed interface CoordinatorEvent {
 class Coordinator(
     private val transport: Transport,
     private val scope: CoroutineScope,
-    private val codec: FrameCodec,
+    private val secret: MeshSecret,
     private val config: MeshConfig = MeshConfig(),
     private val clock: () -> Long,
     private val env: String,
@@ -103,6 +122,10 @@ class Coordinator(
     ) {
         var status = NodeStatus.ALIVE
         val inFlight = mutableSetOf<Int>()
+        /** Heartbeat arrival statistics for the adaptive failure detector (EWMA of gap and its deviation). */
+        var lastHeartbeat = -1L
+        /** Longest recent gap between heartbeats; decays 2% per heartbeat (about half after 35 beats). */
+        var peakGapMs = 0.0
         /** Learned compute time per task kind (moving average). Kinds differ wildly (hash tile vs ML on a photo). */
         val avgMs = mutableMapOf<String, Double>()
     }
@@ -135,6 +158,27 @@ class Coordinator(
     private val completedBy = mutableMapOf<NodeId, Int>()
     private val localSlot = Mutex()
 
+    // ---- Security state ----
+    /** Fresh random salt per session: the session key differs every time, even with the same pairing code. */
+    private val sessionSalt = MeshSecret.randomBytes(MeshSecret.NONCE_LEN)
+    private val sessionKey = secret.sessionKey(sessionSalt)
+
+    /** One per connected phone. [link] is null until its JOIN arrives. */
+    private class PeerLink(val nonce: ByteArray, var offeredAt: Long, val since: Long) {
+        var link: SecureLink? = null
+        /** Wrong pairing code or denied: ignore it until the (delayed) disconnect lands. */
+        var closing = false
+    }
+    private val links = mutableMapOf<NodeId, PeerLink>()
+
+    /** Authenticated phones waiting for the user's Approve / Deny. */
+    data class PendingJoin(val id: NodeId, val name: String, val verifyCode: String, val caps: Capabilities)
+    private val pendingJoins = linkedMapOf<NodeId, PendingJoin>()
+    /** Names approved this session: a phone that drops off and reconnects is re-admitted without another tap. */
+    private val approvedNames = mutableSetOf<String>()
+
+    fun pendingJoins(): List<PendingJoin> = pendingJoins.values.toList()
+
     init {
         if (local != null) workers[transport.localId] = WorkerState(transport.localId, localName, local.caps(), clock(), isLocal = true)
     }
@@ -159,7 +203,7 @@ class Coordinator(
         val d = CompletableDeferred<Unit>()
         pings[seq] = d
         val t0 = clock()
-        transport.send(node, codec.encode(Frame(Ping(seq), ByteArray(payloadBytes))))
+        send(node, Frame(Ping(seq), ByteArray(payloadBytes)))
         val ok = withTimeoutOrNull(timeoutMs) { d.await() } != null
         pings.remove(seq)
         return if (ok) clock() - t0 else null
@@ -205,29 +249,169 @@ class Coordinator(
 
     private suspend fun onEvent(e: TransportEvent) {
         when (e) {
-            is TransportEvent.Disconnected -> markDead(e.peer, "disconnected")
-            is TransportEvent.PeerLost -> markDead(e.peer, "lost")
-            is TransportEvent.Message -> onMessage(e.from, e.bytes)
-            else -> Unit // Connected / PeerFound: wait for the authenticated Hello before trusting the peer
+            // Start the handshake. Nothing from this peer is trusted until its encrypted Hello decrypts.
+            is TransportEvent.Connected -> {
+                val now = clock()
+                val pl = PeerLink(MeshSecret.randomBytes(MeshSecret.NONCE_LEN), now, now)
+                links[e.peer] = pl
+                transport.send(e.peer, Wire.offer(sessionSalt, pl.nonce))
+            }
+            is TransportEvent.Disconnected -> {
+                links.remove(e.peer)
+                pendingJoins.remove(e.peer)
+                markDead(e.peer, "disconnected")
+            }
+            // PeerLost only means an advertisement vanished; a live connection can outlive it. Treating it as death
+            // was a source of false "dead" calls, so only Disconnected and missed heartbeats count.
+            is TransportEvent.PeerLost -> Unit
+            is TransportEvent.PeerFound -> Unit
+            is TransportEvent.Message -> onBytes(e.from, e.bytes)
         }
     }
 
-    private suspend fun onMessage(from: NodeId, bytes: ByteArray) {
-        val frame = try {
-            codec.decode(bytes)
-        } catch (ex: Exception) { // SecurityException for bad MAC, SerializationException for garbage
-            record(CoordinatorEvent.Rejected(from, ex.message ?: ex.javaClass.simpleName, clock()))
+    private suspend fun onBytes(from: NodeId, bytes: ByteArray) {
+        val pl = links[from]
+        if (pl?.closing == true) return
+        try {
+            if (pl == null || bytes.isEmpty()) throw SecurityException("no handshake with this peer")
+            when (bytes[0]) {
+                Wire.JOIN -> onJoin(from, pl, Wire.parseJoin(bytes))
+                Wire.DATA -> {
+                    val l = pl.link ?: throw SecurityException("data before handshake")
+                    onFrame(from, FrameCodec.decode(l.open(Wire.body(bytes))))
+                }
+                else -> throw SecurityException("unexpected wire type ${bytes[0]}")
+            }
+        } catch (ex: SecurityException) {
+            record(CoordinatorEvent.Rejected(from, ex.message ?: "security", clock()))
             log("MESH reject peer=$from reason=${ex.message}")
+        }
+    }
+
+    private suspend fun onJoin(from: NodeId, pl: PeerLink, join: Wire.Join) {
+        val existing = pl.link
+        // A repeated JOIN (our OFFER was re-sent) carries the same worker nonce: keep the link and its replay window.
+        val l = if (existing != null && existing.workerNonce.contentEquals(join.nonce)) existing
+        else SecureLink(sessionKey, pl.nonce, join.nonce, Role.COORDINATOR)
+        val hello = try {
+            FrameCodec.decode(l.open(join.sealedHello)).message as? Hello ?: throw SecurityException("JOIN without Hello")
+        } catch (ex: SecurityException) {
+            if (existing == null) {
+                // Can't decrypt the very first message: almost certainly a wrong pairing code. Tell it and hang up.
+                record(CoordinatorEvent.Rejected(from, "wrong pairing code", clock()))
+                log("MESH reject peer=$from reason=wrong_pairing_code")
+                transport.send(from, Wire.reject("wrong pairing code"))
+                closeLater(from, pl)
+                return
+            }
+            throw ex
+        }
+        pl.link = l
+        onHello(from, hello)
+    }
+
+    private suspend fun onHello(from: NodeId, m: Hello) {
+        if (workers[from] != null) return register(from, m.caps, m.node) // already admitted (repeated JOIN)
+        val code = links[from]?.link?.verifyCode ?: return
+        if (config.requireApproval && m.node !in approvedNames) {
+            if (from !in pendingJoins) {
+                record(CoordinatorEvent.JoinRequested(from, m.node, code, clock()))
+                log("MESH join_requested node=$from name=${m.node} verify=$code")
+            }
+            pendingJoins[from] = PendingJoin(from, m.node, code, m.caps)
+            return
+        }
+        admit(from, m.node, m.caps)
+    }
+
+    /** The user tapped Approve. */
+    suspend fun approve(node: NodeId) {
+        val p = pendingJoins.remove(node) ?: return
+        log("MESH join_approved node=$node name=${p.name}")
+        admit(node, p.name, p.caps)
+    }
+
+    /** The user tapped Deny: tell the phone (so it stops retrying) and disconnect it. */
+    suspend fun deny(node: NodeId) {
+        pendingJoins.remove(node) ?: return
+        record(CoordinatorEvent.JoinDenied(node, clock()))
+        log("MESH join_denied node=$node")
+        send(node, Frame(Denied))
+        links[node]?.let { closeLater(node, it) }
+    }
+
+    /**
+     * Hang up after a grace period, so the REJECT / Denied message arrives first (hanging up at once can drop it,
+     * and then the phone would just retry). Meanwhile everything it sends is ignored.
+     */
+    private fun closeLater(peer: NodeId, pl: PeerLink) {
+        pl.closing = true
+        scope.launch {
+            delay(2 * config.heartbeatIntervalMs)
+            if (links[peer] === pl) {
+                links.remove(peer)
+                transport.disconnect(peer)
+            }
+        }
+    }
+
+    private suspend fun admit(from: NodeId, name: String, caps: Capabilities) {
+        approvedNames += name
+        send(from, Frame(Welcome))
+        register(from, caps, name)
+    }
+
+    private suspend fun onFrame(from: NodeId, frame: Frame) {
+        val w = workers[from]
+        if (w == null) {
+            // Authenticated but not admitted yet: only keep its pending entry fresh. It gets no work.
+            val m = frame.message
+            if (m is Heartbeat) pendingJoins[from]?.let { pendingJoins[from] = it.copy(caps = m.caps) }
             return
         }
         when (val m = frame.message) {
             is Hello -> register(from, m.caps, m.node)
-            is Heartbeat -> register(from, m.caps, null)
+            is Heartbeat -> {
+                heartbeatArrived(w)
+                register(from, m.caps, null)
+                if (!m.welcomed) send(from, Frame(Welcome)) // our Welcome was lost
+            }
             is TaskResult -> onResult(from, m, frame.payload)
-            is Pong -> pings[m.seq]?.complete(Unit)
-            is TaskAssign, is TaskCancel, is Ping -> Unit
+            is Pong -> {
+                seen(w) // any authenticated frame proves the phone is alive, not just heartbeats
+                pings[m.seq]?.complete(Unit)
+            }
+            else -> Unit
         }
     }
+
+    /** Liveness from a non-heartbeat frame (result, pong): refresh lastSeen and revive a SUSPECT phone. */
+    private suspend fun seen(w: WorkerState) {
+        w.lastSeen = clock()
+        if (w.status == NodeStatus.SUSPECT) {
+            w.status = NodeStatus.ALIVE
+            log("MESH node_back node=${w.id} was=SUSPECT via=frame")
+            dispatch()
+        }
+    }
+
+    private fun heartbeatArrived(w: WorkerState) {
+        val now = clock()
+        if (w.lastHeartbeat >= 0) w.peakGapMs = maxOf((now - w.lastHeartbeat).toDouble(), w.peakGapMs * 0.98)
+        w.lastHeartbeat = now
+    }
+
+    /** Silence (ms) after which a phone becomes SUSPECT; DEAD comes [deadMarginMs] later. */
+    private fun suspectAfterMs(w: WorkerState): Long {
+        val fixed = config.suspectAfterMissed * config.heartbeatIntervalMs
+        if (!config.adaptiveFailureDetector) return fixed
+        // A phone that recently went quiet for X ms and came back is given 2X before we even suspect it.
+        val adaptive = (2 * w.peakGapMs).toLong()
+        return adaptive.coerceIn(fixed, maxOf(fixed, config.maxDeadAfterMs - deadMarginMs()))
+    }
+
+    private fun deadMarginMs() = (config.deadAfterMissed - config.suspectAfterMissed) * config.heartbeatIntervalMs
+    private fun deadAfterMs(w: WorkerState) = suspectAfterMs(w) + deadMarginMs()
 
     private suspend fun register(from: NodeId, caps: Capabilities, name: String?) {
         val now = clock()
@@ -262,7 +446,7 @@ class Coordinator(
         val w = workers[from]
         if (w != null) {
             w.inFlight -= m.taskId
-            if (!w.isLocal) w.lastSeen = now
+            if (!w.isLocal) seen(w)
             if (m.computeMs > 0) {
                 val prev = w.avgMs[j.kind]
                 w.avgMs[j.kind] = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
@@ -296,6 +480,8 @@ class Coordinator(
         if (results.size == j.inputs.size) {
             record(CoordinatorEvent.JobCompleted(j.id, now))
             log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${nameOf(it.key)}:${it.value}" }}")
+            // Data minimisation: tell every worker to delete cached results of this job.
+            workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(JobDone(j.id))) }
             done?.complete(j.inputs.indices.map { results.getValue(it) })
         } else {
             dispatch()
@@ -398,15 +584,29 @@ class Coordinator(
                 dispatch()
             }
         }
+        // Handshakes: re-send an OFFER that got no JOIN (it or the JOIN may have been dropped); give up after 10 s.
+        for ((peer, pl) in links.entries.toList()) {
+            if (pl.link != null || pl.closing) continue
+            if (now - pl.since > 10 * config.heartbeatIntervalMs) {
+                log("MESH handshake_timeout peer=$peer")
+                links.remove(peer)
+                transport.disconnect(peer)
+            } else if (now - pl.offeredAt >= config.heartbeatIntervalMs) {
+                pl.offeredAt = now
+                transport.send(peer, Wire.offer(sessionSalt, pl.nonce))
+            }
+        }
         for (w in workers.values.toList()) {
             if (w.status == NodeStatus.DEAD || w.isLocal) continue
-            val missed = (now - w.lastSeen) / config.heartbeatIntervalMs
-            if (missed >= config.deadAfterMissed) {
-                markDead(w.id, "missed_heartbeats=$missed")
-            } else if (missed >= config.suspectAfterMissed && w.status == NodeStatus.ALIVE) {
+            val silentMs = now - w.lastSeen
+            if (silentMs >= deadAfterMs(w)) {
+                markDead(w.id, "missed_heartbeats=${silentMs / config.heartbeatIntervalMs}")
+            } else if (silentMs >= suspectAfterMs(w) && w.status == NodeStatus.ALIVE) {
                 w.status = NodeStatus.SUSPECT
                 record(CoordinatorEvent.NodeSuspect(w.id, now))
-                log("MESH node_suspect node=${w.id} missed=$missed")
+                log("MESH node_suspect node=${w.id} silent_ms=$silentMs threshold_ms=${suspectAfterMs(w)}")
+                // Probe before giving up: if only heartbeats were lost, the Pong revives it (see seen()).
+                send(w.id, Frame(Ping(pingSeq++)))
             }
         }
         val j = job ?: return
@@ -454,7 +654,10 @@ class Coordinator(
     private suspend fun sendAssign(node: NodeId, j: MeshJob, taskId: Int, attempt: Int) =
         send(node, Frame(TaskAssign(j.id, taskId, attempt, j.kind), j.inputs[taskId]))
 
-    private suspend fun send(node: NodeId, frame: Frame) = transport.send(node, codec.encode(frame))
+    private suspend fun send(node: NodeId, frame: Frame) {
+        val l = links[node]?.link ?: return // never send anything unencrypted after the handshake
+        transport.send(node, Wire.data(l.seal(FrameCodec.encode(frame))))
+    }
 
     private fun record(e: CoordinatorEvent) {
         _events += e
