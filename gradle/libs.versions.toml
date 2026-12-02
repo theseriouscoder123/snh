@@ -10,6 +10,10 @@ coreKtx = "1.18.0"
 nearby = "19.5.1"
 mlkitLabeling = "17.0.9"
 mlkitText = "16.0.1"
+mlkitTranslate = "17.0.3"
+vosk = "0.3.75"
+# vosk-android 0.3.75 is built against JNA 5.18.1 (its POM); newer 5.19.1 exists but stay on the tested pairing.
+jna = "5.18.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -26,6 +30,9 @@ androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx"
 play-services-nearby = { module = "com.google.android.gms:play-services-nearby", version.ref = "nearby" }
 mlkit-image-labeling = { module = "com.google.mlkit:image-labeling", version.ref = "mlkitLabeling" }
 mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitText" }
+mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
+vosk-android = { module = "com.alphacephei:vosk-android", version.ref = "vosk" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

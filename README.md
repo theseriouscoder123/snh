@@ -193,13 +193,17 @@ Android SDK 36; **2–4 Android 8+ phones with Google Play services** for the re
 # Engine tests (pure JVM, no device). Set JAVA_HOME to a JDK 21 first.
 ./gradlew :mesh-core:test
 
+# Offline speech models for the live interpreter (once; ~80 MB, not committed)
+python tools/fetch_models.py
+
 # App
 cd app
 flutter analyze && flutter test
-flutter build apk --release          # build/app/outputs/flutter-apk/app-release.apk
+flutter build apk --release --split-per-abi   # one APK per CPU type, ~150 MB each
 ```
 
-Install on every phone (`adb install -r app-release.apk`, or `powershell -File tools/install_all.ps1`), then:
+Install on every phone with `powershell -File tools/install_all.ps1` (it picks each phone's APK; most phones need
+`app-arm64-v8a-release.apk`), then:
 
 1. On every phone: open **DeviceMesh**, grant the Nearby permissions, and turn on Bluetooth and Wi-Fi (and Location on Android 12 and older).
 2. On one phone: keep the random pairing code and tap **Start a mesh (coordinator)**.

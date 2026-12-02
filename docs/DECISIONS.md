@@ -4,6 +4,37 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-011 — Live interpreter: Vosk + ML Kit Translation + Android TTS, models bundled, synthetic self-test
+**Date:** 2 Dec 2026
+**Decision:** Feature #2 is a 4-stage pipeline (D-010): listen (pinned mic phone) → speech-to-text (Vosk) → translate
+(ML Kit, on-device) → speak (Android TextToSpeech, pinned speaker phone), Hindi ⇄ English, all offline. Vosk's small
+Hindi and English models are bundled in the APK (participant's choice) and fetched at build time by `tools/fetch_models.py`
+(zip paths checked; not committed). ML Kit translation models can't be bundled, so each phone downloads them once from
+an in-app button. Each ability is advertised only when it's really ready on that phone (mic permission granted, model
+unpacked, translation downloaded, TTS voice present). The mic stage records one sentence with simple energy-based
+silence detection (noise floor × 2.5, 300 ms pre-roll, stop after 0.9 s of quiet). A self-test feeds a SYNTHETIC
+sentence (the mic phone's own TTS rendered to PCM, marked `synthetic`) through the real pipeline, so every phone's part
+can be checked without anyone speaking. The engine side (stages, data format, listening loop, failure behaviour) is
+tested on the JVM with fake audio/ML (`InterpreterTest`).
+**Why:** Vosk is the mature fully-offline recogniser with Hindi and Apache-licensed small models; ML Kit Translation and
+Android TTS are free and on-device. Language-specific abilities mean the scheduler routes Hindi audio only to a phone
+that has the Hindi model.
+**Trade-offs:** Per-CPU APKs are ~150 MB (models ~86 MB + native libraries); a universal APK would be ~244 MB, so builds
+use `--split-per-abi` and `tools/install_all.ps1` picks the right one. The mic phone must have the app open (Android blocks
+background recording without a microphone foreground-service type). Small-model accuracy is limited (Vosk publishes
+~21–25 % word error for small Hindi), so short, clear sentences work best.
+**Changes after the first emulator run (2 Dec, simulator mode on a dedicated 12 GB AVD):**
+- *Every stage can be pinned, plus a "Spread across phones" button.* With one sentence at a time, the scheduler gave all
+  free stages to the fastest phone. That's right for speed, but it hid the split the feature exists to show. Spread gives
+  each stage its own phone (this phone listens, the hardest-to-place stage is filled first). Unpinned is still the default.
+- *Models are warmed up once ready.* The first sentence took ~31 s cold vs ~4.6 s warm on the emulator (speech-to-text
+  19.5 s → 3.1 s). A throwaway request at start-up moves that cost off the first real sentence.
+- *TTS languages are checked once, not on every heartbeat.* `isLanguageAvailable()` switches the shared engine's language,
+  and calling it at 2 Hz broke a self-test synthesis (30 s timeout). TTS return codes are now checked, and start-up retries
+  up to 3 times, because a frozen TTS engine on a busy phone timed out once.
+- *English self-test sentence changed to "Please call a doctor".* The small English model heard the synthetic "Where is the
+  drinking water?" as "whereas the drinking water".
+
 ## D-010 — Every job is a pipeline; stages need different abilities, can be pinned, and overlap
 **Date:** 2 Dec 2026
 **Decision:** The Coordinator now runs pipelines: items flow through a list of `Stage(kind, pinTo, idempotent)`, and the

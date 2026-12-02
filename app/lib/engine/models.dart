@@ -119,6 +119,9 @@ class MeshState {
     this.simulated = false,
     this.env = 'real',
     this.timeline = const [],
+    this.translationReady = false,
+    this.translationDownloading = false,
+    this.myKinds = const [],
     this.requireApproval = false,
     this.workerState,
     this.verifyCode,
@@ -152,6 +155,11 @@ class MeshState {
   /// real | emulator | sim. Same label as the BENCH lines.
   final String env;
   final List<TimelineEntry> timeline;
+
+  /// This phone: offline translation models downloaded / downloading, and the abilities it offers the mesh.
+  final bool translationReady;
+  final bool translationDownloading;
+  final List<String> myKinds;
   final bool requireApproval;
 
   /// Worker only: join progress, the code to compare with the coordinator, and why joining failed.
@@ -183,6 +191,9 @@ class MeshState {
         pairingCode: j['pairingCode'] as String?,
         simulated: j['simulated'] as bool? ?? false,
         env: j['env'] as String? ?? 'real',
+        translationReady: j['translationReady'] as bool? ?? false,
+        translationDownloading: j['translationDownloading'] as bool? ?? false,
+        myKinds: [for (final k in (j['myKinds'] as List? ?? const [])) k as String],
         timeline: [
           for (final t in (j['timeline'] as List? ?? const [])) TimelineEntry.fromJson(Map<String, dynamic>.from(t as Map)),
         ],

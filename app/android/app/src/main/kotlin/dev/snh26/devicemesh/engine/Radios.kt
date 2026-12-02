@@ -25,9 +25,14 @@ fun nearbyRuntimePermissions(): List<String> = buildList {
     }
 }
 
-/** Nice to have, not required: without it the foreground-service notification is just hidden. */
-fun optionalPermissions(): List<String> =
-    if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
+/**
+ * Nice to have, not required: without notifications the foreground-service notification is hidden; without the mic
+ * this phone just doesn't offer the "listen" ability to the interpreter.
+ */
+fun optionalPermissions(): List<String> = buildList {
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    add(Manifest.permission.RECORD_AUDIO)
+}
 
 fun missing(ctx: Context, perms: List<String>) =
     perms.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }

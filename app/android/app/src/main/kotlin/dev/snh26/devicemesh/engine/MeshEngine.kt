@@ -15,6 +15,8 @@ import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.Worker
+import dev.snh26.mesh.LiveInterpreter
+import dev.snh26.mesh.job.Interpreter
 import dev.snh26.mesh.job.FractalTile
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.GatewayRequest
@@ -213,7 +215,10 @@ object MeshEngine {
         simWorkers = emptyList()
         coordinator = null
         worker = null
+        executors?.speech?.shutdown()
         executors = null
+        live = null
+        sentenceRecordedAt.clear()
         role = null
         busy = null
         app.stopService(Intent(app, MeshService::class.java))
@@ -361,6 +366,99 @@ object MeshEngine {
     }
 
     /** Use case E: photos picked/taken in Flutter are passed as file paths; downscaled here before going on the radio. */
+    // ---------------- Use case: live interpreter (feature #2) ----------------
+
+    private var live: LiveInterpreter? = null
+    /** When each sentence finished recording, to measure "spoken N ms after the speaker stopped". */
+    private val sentenceRecordedAt = mutableMapOf<Int, Long>()
+
+    /**
+     * Starts the interpreter: listen → speech-to-text → translate → speak. [pins] = the phone name for each of the 4
+     * stages (null = any phone with that ability). Runs until [stopInterpreter]. Progress arrives as "utterance" events.
+     */
+    fun startInterpreter(direction: String, pins: List<String?>) {
+        val c = coordinator ?: return
+        if (busy != null) return
+        busy = "Interpreter"
+        scope.launch {
+            val dir = Interpreter.Direction.valueOf(direction)
+            val id = "interpreter-${clock()}"
+            sentenceRecordedAt.clear()
+            note("job", "Interpreter started (${dir.from} → ${dir.to})")
+            emit(mapOf("type" to "start", "jobId" to id, "kind" to "interpreter", "total" to 0))
+            val li = LiveInterpreter(c, dir, pins[0], pins[3], pins[1], pins[2]) { _, _, _, _ -> } // UI events come from onTaskDone
+            live = li
+            try {
+                li.start(id)
+            } catch (e: Exception) {
+                live = null
+                busy = null
+                emit(mapOf("type" to "error", "jobId" to id, "message" to (e.message ?: e.javaClass.simpleName)))
+            }
+        }
+    }
+
+    /** Stops at once (a sentence still being recorded or translated is dropped). */
+    fun stopInterpreter() {
+        scope.launch {
+            live?.abort()
+            live = null
+            if (busy == "Interpreter") busy = null
+            note("done", "Interpreter stopped")
+        }
+    }
+
+    /**
+     * Self-test with SYNTHETIC input: the mic phone renders a known sentence with its own text-to-speech instead of
+     * recording, then the normal pipeline runs. Checks every phone's part without anyone speaking.
+     */
+    fun interpreterSelfTest(direction: String, pins: List<String?>) {
+        val dir = Interpreter.Direction.valueOf(direction)
+        val phrase = if (dir == Interpreter.Direction.HI_EN) "पानी कहाँ है" else "Please call a doctor"
+        val req = Interpreter.ListenRequest(dir.from, dir.to, testPhrase = phrase)
+        sentenceRecordedAt.clear()
+        action("Interpreter self-test") {
+            val id = "selftest-${clock()}"
+            emit(mapOf("type" to "start", "jobId" to id, "kind" to "interpreter", "total" to 1))
+            try {
+                runPipeline(id, Interpreter.stages(dir, pins[0], pins[3], pins[1], pins[2]), listOf(Interpreter.encodeRequest(req)))
+                emit(mapOf("type" to "done", "jobId" to id, "kind" to "interpreter", "ms" to 0L,
+                    "byPhone" to tasksCompletedBy().mapKeys { nameOf(it.key) }))
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "jobId" to id, "message" to (e.message ?: e.javaClass.simpleName)))
+            }
+        }
+    }
+
+    /** Downloads this phone's offline translation models (Hindi + English, ~30 MB each, internet needed once). */
+    fun downloadTranslation() {
+        executors?.speech?.downloadTranslation { ok, err ->
+            note(if (ok) "done" else "error", if (ok) "Offline translation ready on this phone" else "Translation download failed: $err")
+        }
+    }
+
+    private fun isInterpreterKind(kind: String) =
+        kind == Interpreter.LISTEN || kind.startsWith("stt.") || kind.startsWith("translate.") || kind.startsWith("speak.")
+
+    /** One interpreter stage finished: stream it to Flutter and log the latency once a sentence has been spoken. */
+    private fun onInterpreterStage(d: StageDone) {
+        val u = if (d.stage == 0) Interpreter.decodeAudio(d.output).first else Interpreter.decode(d.output)
+        if (d.stage == 0) sentenceRecordedAt[d.item] = d.at
+        if (d.isFinal && !u.isEmpty && u.error == null) {
+            sentenceRecordedAt.remove(d.item)?.let { recorded ->
+                bench("interpreter_latency_ms", d.at - recorded,
+                    "from=${u.from} to=${u.to} audio_ms=${u.audioMs} stt_ms=${u.sttMs} translate_ms=${u.translateMs} speak_ms=${u.speakMs} synthetic=${u.synthetic}")
+            }
+        }
+        emit(mapOf(
+            "type" to "utterance", "jobId" to d.jobId, "sentence" to d.item, "stage" to d.stage, "phone" to d.phone,
+            "kind" to d.kind, "final" to d.isFinal,
+            "heard" to u.heard, "translated" to u.translated, "from" to u.from, "to" to u.to,
+            "audioMs" to u.audioMs, "listenMs" to u.listenMs, "sttMs" to u.sttMs, "translateMs" to u.translateMs,
+            "speakMs" to u.speakMs, "error" to u.error, "synthetic" to u.synthetic, "empty" to u.isEmpty,
+        ))
+    }
+
     fun photoJob(paths: List<String>) {
         if (busy != null || coordinator == null) return
         scope.launch {
@@ -381,6 +479,7 @@ object MeshEngine {
      * keep their old "task" events; pipeline stages also carry stage/kind/compute time for the live task chart.
      */
     private fun onTaskDone(d: StageDone) {
+        if (isInterpreterKind(d.kind)) return onInterpreterStage(d)
         val base = mapOf(
             "type" to "task", "jobId" to d.jobId, "taskId" to d.item, "phone" to d.phone,
             "stage" to d.stage, "kind" to d.kind, "computeMs" to d.computeMs, "final" to d.isFinal,
@@ -437,6 +536,9 @@ object MeshEngine {
             .put("heldResults", held?.cachedResults ?: 0)
             .put("heldBytes", held?.cachedBytes ?: 0)
             .put("runningTasks", held?.running ?: 0)
+            .put("translationReady", executors?.speech?.translationAvailable ?: false)
+            .put("translationDownloading", executors?.speech?.translationDownloading ?: false)
+            .put("myKinds", JSONArray(executors?.kinds() ?: emptyList<String>()))
             .put("log", log)
             .toString()
     }
@@ -455,7 +557,13 @@ object MeshEngine {
         TaskKinds.MANDELBROT -> "fractal"
         TaskKinds.FETCH -> "shared internet"
         TaskKinds.LABEL -> "photo analysis"
-        else -> "hash job"
+        Interpreter.LISTEN -> "listening"
+        else -> when {
+            kind.startsWith("stt.") -> "speech-to-text (${kind.removePrefix("stt.")})"
+            kind.startsWith("translate.") -> "translation (${kind.removePrefix("translate.")})"
+            kind.startsWith("speak.") -> "speech (${kind.removePrefix("speak.")})"
+            else -> "hash job"
+        }
     }
 
     /** Plain-language line for the timeline: (type, text). Types drive the icon/colour in Flutter. */

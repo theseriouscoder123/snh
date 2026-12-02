@@ -82,4 +82,17 @@ class MeshEngine {
 
   /// Use case E. Absolute file paths of the photos to analyse.
   Future<void> photoJob(List<String> paths) => _methods.invokeMethod('photoJob', {'paths': paths});
+
+  /// Live interpreter. [direction] is 'HI_EN' or 'EN_HI'. Each stage can be pinned to a phone.
+  /// [pins]: the phone for each of the 4 stages (listen, speech-to-text, translate, speak); null = any capable phone.
+  Future<void> startInterpreter({required String direction, required List<String?> pins}) =>
+      _methods.invokeMethod('startInterpreter', {'direction': direction, 'pins': pins});
+  Future<void> stopInterpreter() => _methods.invokeMethod('stopInterpreter');
+
+  /// Runs one SYNTHETIC sentence (text-to-speech on the mic phone) through the whole pipeline.
+  Future<void> interpreterSelfTest({required String direction, required List<String?> pins}) =>
+      _methods.invokeMethod('interpreterSelfTest', {'direction': direction, 'pins': pins});
+
+  /// Downloads this phone's offline translation models (Hindi + English, ~30 MB each).
+  Future<void> downloadTranslation() => _methods.invokeMethod('downloadTranslation');
 }

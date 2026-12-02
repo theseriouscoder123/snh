@@ -87,4 +87,19 @@ void main() {
     expect(h.records.first.error, 'no phone');
     await events.close();
   });
+
+  test('parses interpreter stage events', () {
+    final e = JobEvent.fromMap({
+      'type': 'utterance', 'jobId': 'interpreter-1', 'sentence': 2, 'stage': 2, 'phone': 'SM-A315F',
+      'heard': 'पानी कहाँ है', 'translated': 'where is the water', 'from': 'hi', 'to': 'en',
+      'audioMs': 1800, 'sttMs': 420, 'translateMs': 95, 'speakMs': 0, 'synthetic': true, 'empty': false,
+    }) as UtteranceStage;
+    expect(e.sentence, 2);
+    expect(e.stage, 2);
+    expect(e.stageMs, 95, reason: 'stage 2 reports the translation time');
+    expect(e.translated, 'where is the water');
+    expect(e.synthetic, isTrue);
+    final listen = JobEvent.fromMap({'type': 'utterance', 'jobId': 'j', 'stage': 0, 'audioMs': 1800}) as UtteranceStage;
+    expect(listen.stageMs, 1800, reason: 'the listen stage reports the audio length');
+  });
 }

@@ -5,3 +5,7 @@
 -keep class com.google.android.gms.internal.mlkit_vision_** { *; }
 -keep class com.google.android.gms.internal.mlkit_common.** { *; }
 -dontwarn com.google.mlkit.**
+# Vosk calls its native library through JNA, which finds Java classes/methods by reflection: keep them intact.
+-keep class com.sun.jna.** { *; }
+-keep class org.vosk.** { *; }
+-dontwarn java.awt.**

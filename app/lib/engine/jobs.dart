@@ -33,6 +33,8 @@ sealed class JobEvent {
         });
       case 'error':
         return JobFailed(jobId, m['message'] as String? ?? 'unknown error');
+      case 'utterance':
+        return UtteranceStage.fromMap(jobId, m);
     }
     return null;
   }
@@ -67,6 +69,61 @@ class JobDone extends JobEvent {
   final String kind;
   final int ms;
   final Map<String, int> byPhone;
+}
+
+/// One interpreter stage finished for one sentence (0 listen, 1 speech-to-text, 2 translate, 3 speak).
+class UtteranceStage extends JobEvent {
+  const UtteranceStage(
+    super.jobId, {
+    required this.sentence,
+    required this.stage,
+    required this.phone,
+    required this.heard,
+    required this.translated,
+    required this.from,
+    required this.to,
+    required this.stageMs,
+    this.error,
+    this.synthetic = false,
+    this.empty = false,
+  });
+
+  final int sentence;
+  final int stage;
+  final String phone;
+  final String heard;
+  final String translated;
+  final String from;
+  final String to;
+
+  /// Time this stage took on its phone (audio length for the listen stage).
+  final int stageMs;
+  final String? error;
+
+  /// The "audio" was a synthesized test phrase, not a person.
+  final bool synthetic;
+
+  /// Nothing was understood (silence/noise); nothing will be spoken.
+  final bool empty;
+
+  factory UtteranceStage.fromMap(String jobId, Map<Object?, Object?> m) {
+    final stage = m['stage'] as int? ?? 0;
+    int ms(String k) => (m[k] as num?)?.toInt() ?? 0;
+    return UtteranceStage(
+      jobId,
+      sentence: m['sentence'] as int? ?? 0,
+      stage: stage,
+      phone: m['phone'] as String? ?? '?',
+      heard: m['heard'] as String? ?? '',
+      translated: m['translated'] as String? ?? '',
+      from: m['from'] as String? ?? '',
+      to: m['to'] as String? ?? '',
+      stageMs: switch (stage) { 0 => ms('audioMs'), 1 => ms('sttMs'), 2 => ms('translateMs'), _ => ms('speakMs') },
+      error: m['error'] as String?,
+      synthetic: m['synthetic'] as bool? ?? false,
+      empty: m['empty'] as bool? ?? false,
+    );
+  }
 }
 
 class JobFailed extends JobEvent {
@@ -208,6 +265,7 @@ class JobHistory extends ChangeNotifier {
       case JobFailed():
         _find(e.jobId)?.error = e.message;
       case TaskDone():
+      case UtteranceStage():
         return; // too frequent to matter here
     }
     notifyListeners();
@@ -226,5 +284,6 @@ String kindLabel(String kind) => switch (kind) {
       'mandelbrot' => 'Mesh fractal',
       'fetch' => 'Shared internet',
       'label' => 'Photo analysis',
+      'interpreter' => 'Live interpreter',
       _ => 'Hash job',
     };

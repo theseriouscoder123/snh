@@ -51,4 +51,8 @@ dependencies {
     // Use case E: on-device ML (bundled models, no download, works offline)
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.text.recognition)
+    // Feature #2, live interpreter: on-device translation + offline speech recognition (models in assets/vosk-*).
+    implementation(libs.mlkit.translate)
+    implementation(libs.vosk.android)
+    implementation(libs.jna) { artifact { type = "aar" } } // Android build of JNA (native libs), needed by Vosk
 }

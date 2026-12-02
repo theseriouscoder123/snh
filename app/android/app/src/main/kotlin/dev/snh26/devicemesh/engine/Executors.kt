@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.HashTileExecutor
+import dev.snh26.mesh.job.Interpreter
 import dev.snh26.mesh.job.Mandelbrot
 import dev.snh26.mesh.job.PhotoAnalysis
 import dev.snh26.mesh.job.PhotoLabel
@@ -47,12 +48,26 @@ class Executors(private val ctx: Context, rounds: Int) {
         }
     }
 
-    val byKind: Map<String, TaskExecutor> = mapOf(
-        TaskKinds.HASH to TaskExecutor { withContext(Dispatchers.Default) { hash.execute(it) } },
-        TaskKinds.MANDELBROT to TaskExecutor { withContext(Dispatchers.Default) { Mandelbrot.executor.execute(it) } },
-        TaskKinds.FETCH to Gateway.executor(::httpGet),
-        TaskKinds.LABEL to TaskExecutor { analyzePhoto(it) },
-    )
+    /** Interpreter abilities (feature #2): mic, offline speech-to-text, translation, text-to-speech. */
+    val speech = Speech(ctx, MeshEngine::log).also { it.init() }
+    private val clock = { System.nanoTime() / 1_000_000 }
+
+    val byKind: Map<String, TaskExecutor> = buildMap {
+        put(TaskKinds.HASH, TaskExecutor { withContext(Dispatchers.Default) { hash.execute(it) } })
+        put(TaskKinds.MANDELBROT, TaskExecutor { withContext(Dispatchers.Default) { Mandelbrot.executor.execute(it) } })
+        put(TaskKinds.FETCH, Gateway.executor(::httpGet))
+        put(TaskKinds.LABEL, TaskExecutor { analyzePhoto(it) })
+        put(Interpreter.LISTEN, Interpreter.listenExecutor(speech::record, clock))
+        val stt = Interpreter.sttExecutor(speech::recognize, clock)
+        val tr = Interpreter.translateExecutor(speech::translate, clock)
+        val say = Interpreter.speakExecutor(speech::speak, clock)
+        for (lang in listOf("hi", "en")) {
+            put(Interpreter.stt(lang), stt)
+            put(Interpreter.speak(lang), say)
+        }
+        put(Interpreter.translate("hi", "en"), tr)
+        put(Interpreter.translate("en", "hi"), tr)
+    }
 
     /** Kinds this phone can run right now. FETCH only while it has validated internet (re-checked every heartbeat). */
     fun kinds(): List<String> = buildList {
@@ -60,6 +75,7 @@ class Executors(private val ctx: Context, rounds: Int) {
         add(TaskKinds.MANDELBROT)
         if (mlKitReady) add(TaskKinds.LABEL)
         if (hasInternet(ctx)) add(TaskKinds.FETCH)
+        addAll(speech.kinds())
     }
 
     private suspend fun httpGet(url: String): Pair<Int, String> = withContext(Dispatchers.IO) {

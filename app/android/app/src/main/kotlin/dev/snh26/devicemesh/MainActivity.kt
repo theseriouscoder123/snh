@@ -90,6 +90,16 @@ class MainActivity : FlutterActivity() {
                 }
                 "gatewayJob" -> { MeshEngine.gatewayJob(call.argument("requests")!!); result.success(null) }
                 "photoJob" -> { MeshEngine.photoJob(call.argument("paths")!!); result.success(null) }
+                "startInterpreter" -> {
+                    MeshEngine.startInterpreter(call.argument("direction")!!, call.argument<List<String?>>("pins")!!)
+                    result.success(null)
+                }
+                "stopInterpreter" -> { MeshEngine.stopInterpreter(); result.success(null) }
+                "interpreterSelfTest" -> {
+                    MeshEngine.interpreterSelfTest(call.argument("direction")!!, call.argument<List<String?>>("pins")!!)
+                    result.success(null)
+                }
+                "downloadTranslation" -> { MeshEngine.downloadTranslation(); result.success(null) }
                 else -> result.notImplemented()
             }
         }

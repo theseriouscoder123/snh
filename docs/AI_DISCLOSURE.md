@@ -26,3 +26,10 @@ Add a row **the moment** something is introduced.
 | Google connectivity check endpoint (`connectivitycheck.gstatic.com/generate_204`) | — | Use case B: internet check | Public endpoint | app |
 | Java Cryptography Architecture (`javax.crypto`: AES-GCM, HMAC-SHA256, PBKDF2; part of the JDK / Android platform) | JDK 17 API / Android 8+ | Mesh security: per-link encryption, key derivation | Platform API (GPL-2.0 with Classpath Exception for OpenJDK; Android: Apache-2.0) | mesh-core |
 | Sample photos from Wikimedia Commons (14 images, 1280 px) | downloaded 1 Dec 2026 | Use case E demo input (photo analysis); not committed, credits in `sample_photos/CREDITS.md` | CC0 / CC BY 2.0, 4.0 / CC BY-SA 2.0, 4.0 (per image) | demo |
+| Vosk Android (offline speech recognition) | 0.3.75 | Feature #2 live interpreter: speech-to-text on the phone | Apache-2.0 | app |
+| JNA (Java Native Access), Android AAR | 5.18.1 | Required by Vosk to call its native library (pinned to the version Vosk is built against) | Apache-2.0 / LGPL-2.1 (dual) | app |
+| Vosk model `vosk-model-small-hi-0.22` (Alpha Cephei) | 0.22 | Hindi speech recognition, bundled in the APK (fetched by `tools/fetch_models.py`, not committed) | Apache-2.0 | app |
+| Vosk model `vosk-model-small-en-us-0.15` (Alpha Cephei) | 0.15 | English speech recognition, bundled in the APK (same) | Apache-2.0 | app |
+| ML Kit Translation (on-device) | 17.0.3 | Feature #2: Hindi ⇄ English translation offline; language models (~30 MB each) downloaded once per phone by Google | ML Kit Terms of Service (free) | app |
+| Android TextToSpeech (platform API) | Android 8+ | Feature #2: speaks the translation; also renders the synthetic self-test sentence | Platform API | app |
+

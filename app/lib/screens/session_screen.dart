@@ -8,6 +8,7 @@ import '../widgets/mesh_view.dart';
 import 'diagnostics_screen.dart';
 import 'fractal_screen.dart';
 import 'gateway_screen.dart';
+import 'interpreter_screen.dart';
 import 'photo_screen.dart';
 
 /// A running session: the coordinator sees the live mesh, picks a use case and watches the timeline;
@@ -53,6 +54,9 @@ class SessionScreen extends StatelessWidget {
     final alive = state.workers.where((w) => w.status == WorkerStatus.alive).toList();
     final gateways = [for (final w in alive) if (w.hasInternet) w.name];
     final mlPhones = alive.where((w) => w.kinds.contains('label')).length;
+    bool any(bool Function(String) test) => alive.any((w) => w.kinds.any(test));
+    final interpreterReady = any((k) => k == 'listen') && any((k) => k.startsWith('stt.')) &&
+        any((k) => k.startsWith('translate.')) && any((k) => k.startsWith('speak.'));
     return [
       if (state.busy != null)
         Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
@@ -103,6 +107,15 @@ class SessionScreen extends StatelessWidget {
         enabled: idle,
         open: () => PhotoScreen(engine: engine, simulated: state.simulated),
       ),
+      _UseCase(
+        icon: Icons.record_voice_over,
+        title: 'Live interpreter',
+        subtitle: 'Hindi ⇄ English, each step on a different phone, offline',
+        hint: interpreterReady ? 'Every step has a phone ready' : 'Some steps have no phone yet: open to see which',
+        warn: !interpreterReady,
+        enabled: idle,
+        open: () => InterpreterScreen(engine: engine, simulated: state.simulated),
+      ),
       const SizedBox(height: 16),
       Row(children: [
         Expanded(child: Text('Timeline', style: titleStyle)),
@@ -129,6 +142,7 @@ class SessionScreen extends StatelessWidget {
 
   List<Widget> _worker(BuildContext context) => [
         _WorkerStatusCard(state),
+        _AbilitiesCard(state, engine),
         ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
         ListTile(
           leading: const Icon(Icons.inventory_2_outlined),
@@ -139,6 +153,53 @@ class SessionScreen extends StatelessWidget {
                   '${state.runningTasks} tasks queued. Deleted when the job ends or the coordinator leaves.'),
         ),
       ];
+}
+
+/// What this phone offers the mesh right now, in plain words, plus the one-time translation download.
+class _AbilitiesCard extends StatelessWidget {
+  const _AbilitiesCard(this.state, this.engine);
+
+  final MeshState state;
+  final MeshEngine engine;
+
+  static String label(String k) => switch (k) {
+        'hash' => 'benchmark',
+        'mandelbrot' => 'fractal',
+        'fetch' => 'internet',
+        'label' => 'photo ML',
+        'listen' => 'microphone',
+        'stt.hi' => 'Hindi speech-to-text',
+        'stt.en' => 'English speech-to-text',
+        'translate.hi-en' => 'translate hi→en',
+        'translate.en-hi' => 'translate en→hi',
+        'speak.hi' => 'speaks Hindi',
+        'speak.en' => 'speaks English',
+        _ => k,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('This phone offers', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 4, children: [
+            for (final k in state.myKinds) Chip(label: Text(label(k)), visualDensity: VisualDensity.compact),
+          ]),
+          if (!state.translationReady)
+            TextButton.icon(
+              onPressed: state.translationDownloading ? null : engine.downloadTranslation,
+              icon: const Icon(Icons.download),
+              label: Text(state.translationDownloading
+                  ? 'Downloading translation models…'
+                  : 'Download offline translation (~60 MB, internet once)'),
+            ),
+        ]),
+      ),
+    );
+  }
 }
 
 class _JobRecordTile extends StatelessWidget {

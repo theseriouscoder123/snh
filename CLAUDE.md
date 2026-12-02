@@ -51,7 +51,9 @@ Packages: `dev.snh26.mesh` (mesh-core), `dev.snh26.devicemesh` (app). Applicatio
 - Engine tests: `./gradlew :mesh-core:test` (JDK 21: Android Studio's JBR; set `JAVA_HOME` to it).
   Use `kotlinx-coroutines-test` virtual time for anything timing-based.
 - Dart: `cd app && flutter analyze && flutter test`.
-- APK: `cd app && flutter build apk --debug`, then `powershell -File tools/install_all.ps1`.
+- Speech models (once, not committed): `python tools/fetch_models.py`.
+- APK: `cd app && flutter build apk --release --split-per-abi` (~150 MB per CPU type), then
+  `powershell -File tools/install_all.ps1` (picks each phone's APK).
 - Measurements: `powershell -File tools/collect_logs.ps1` (pulls BENCH/MESH/SETUP logcat from every phone and summarises).
 
 ## Stack and conventions
