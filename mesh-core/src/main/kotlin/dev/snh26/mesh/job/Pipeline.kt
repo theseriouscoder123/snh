@@ -1,5 +1,7 @@
 package dev.snh26.mesh.job
 
+import kotlinx.serialization.Serializable
+
 /**
  * One step of a pipeline job.
  *
@@ -14,4 +16,5 @@ package dev.snh26.mesh.job
  * @param idempotent false for stages with side effects (record audio, play audio): the coordinator never runs a
  *   backup copy of them, so nothing is recorded or spoken twice.
  */
+@Serializable // travels in SubmitJob when a worker phone submits a job
 data class Stage(val kind: String, val pinTo: String? = null, val idempotent: Boolean = true)

@@ -1,17 +1,23 @@
 package dev.snh26.mesh
 
+import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
+import dev.snh26.mesh.protocol.Blobs
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Denied
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
 import dev.snh26.mesh.protocol.Hello
+import dev.snh26.mesh.protocol.ItemResult
 import dev.snh26.mesh.protocol.JobDone
+import dev.snh26.mesh.protocol.JobFinished
 import dev.snh26.mesh.protocol.MeshMessage
 import dev.snh26.mesh.protocol.Ping
 import dev.snh26.mesh.protocol.Pong
+import dev.snh26.mesh.protocol.Roster
+import dev.snh26.mesh.protocol.SubmitJob
 import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.TaskCancel
 import dev.snh26.mesh.protocol.TaskResult
@@ -49,6 +55,27 @@ class Worker(
     /** Milliseconds; tests pass the virtual-time clock so measured compute times are meaningful. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
+    // ---- Feature #3: failover hooks (set by MeshNode) ----
+    /** It's this phone's turn to become the coordinator (the old one is gone). Gets the last roster. */
+    var onTakeOver: (Roster) -> Unit = {}
+    /** Admitted by a coordinator (first time, or a new one after a failover). */
+    var onActive: () -> Unit = {}
+    /** A job this phone submitted: an item finished / the job finished. */
+    var onItemResult: (jobId: String, item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _, _ -> }
+    var onJobFinished: (jobId: String, error: String?) -> Unit = { _, _ -> }
+
+    /** The coordinator's last roster: who is in the mesh and, in order, who takes over. */
+    var roster: Roster? = null
+        private set
+    private var lastHeardFromCoordinator = 0L
+    /** When the coordinator was lost (-1 = connected). Admitted again -> [lastOutageMs]. */
+    private var lostAt = -1L
+    /** How long the last outage lasted, from losing the coordinator to being admitted by the next one (feature #3). */
+    var lastOutageMs: Long? = null
+        private set
+    private var collector: Job? = null
+    private var stopped = false
+
     /** Convenience for the hash benchmark (tests, diagnostics): one executor for TaskKinds.HASH. */
     constructor(
         transport: Transport,
@@ -78,6 +105,8 @@ class Worker(
     }
     private val running = mutableMapOf<Pair<String, Int>, Job>()
     private val cancelled = mutableSetOf<Pair<String, Int>>()
+    /** (session, job) pairs whose held results were already handed to that session's coordinator. */
+    private val flushed = mutableSetOf<Pair<Int, String>>()
     private val slot = Mutex() // one compute slot per phone: an honest baseline for speed-up numbers
 
     var state = State.SEARCHING
@@ -105,10 +134,31 @@ class Worker(
     val connectedTo: NodeId? get() = coordinator
 
     fun start() {
-        scope.launch {
+        collector = scope.launch {
             transport.startDiscovery()
             transport.events.collect { onEvent(it) }
         }
+    }
+
+    /** Stops being a worker (this phone is becoming the coordinator). Hands the transport over to it. */
+    fun stop() {
+        stopped = true
+        collector?.cancel()
+        heartbeats?.cancel()
+        running.values.forEach { it.cancel() }
+        running.clear()
+        results.clear()
+    }
+
+    /**
+     * Feature #3: submit a job from this phone. Each finished item comes back via [onItemResult]. [items] = the job's own
+     * numbers for [inputs] (after a failover only the missing ones are resent). False if not connected right now.
+     */
+    suspend fun submit(jobId: String, stages: List<Stage>, items: List<Int>, inputs: List<ByteArray>): Boolean {
+        val c = coordinator ?: return false
+        if (state != State.ACTIVE) return false
+        send(c, SubmitJob(jobId, stages, items), Blobs.encode(inputs))
+        return true
     }
 
     private suspend fun onEvent(e: TransportEvent) {
@@ -147,18 +197,45 @@ class Worker(
     private fun lostCoordinator() {
         log("MESH coordinator_lost node=$coordinator")
         heartbeats?.cancel()
-        running.values.forEach { it.cancel() }
-        running.clear()
-        results.clear()
+        // Feature #3: tasks already running may finish, and finished results are kept (not sent): if a new coordinator
+        // takes over and asks for the same task, the answer is ready without recomputing. Data minimisation still
+        // applies: if no coordinator comes back within HOLD_RESULTS_MS, everything held is deleted.
         cancelled.clear()
         session++
+        if (lostAt < 0) lostAt = clock()
+        val lost = roster?.coordinator
         coordinator = null
         link = null
         connecting = false
-        if (state != State.DENIED) {
-            state = State.SEARCHING
-            rediscover()
+        if (state == State.DENIED || stopped) return
+        state = State.SEARCHING
+        val mySession = session
+        scope.launch {
+            delay(HOLD_RESULTS_MS)
+            if (session == mySession && coordinator == null) {
+                log("MESH held_results_deleted count=${results.size}")
+                running.values.forEach { it.cancel() }
+                running.clear()
+                results.clear()
+            }
         }
+        val r = roster
+        // Wait a grace period first: a link can drop while the coordinator is fine (radio glitch); then we just rejoin it.
+        val wait = if (r != null && lost != null) {
+            Succession.takeoverDelayMs(r.successors, lost, transport.localId.v, config.takeoverStepMs)?.plus(config.takeoverGraceMs)
+        } else null
+        if (r != null && wait != null) {
+            log("MESH takeover_turn lost=$lost wait_ms=$wait")
+            scope.launch {
+                delay(wait)
+                // Still nobody to join (the phones before us in line didn't show up): our turn.
+                if (session == mySession && coordinator == null && !connecting && !stopped) {
+                    log("MESH taking_over lost=$lost term=${r.term + 1}")
+                    onTakeOver(r)
+                }
+            }
+        }
+        rediscover() // look for the old coordinator (or a new one) meanwhile
     }
 
     /** Rejoin: restart discovery so the coordinator is reported again as PeerFound (Nearby won't re-report on its own). */
@@ -185,7 +262,9 @@ class Worker(
                 }
                 Wire.DATA -> {
                     val l = link ?: throw SecurityException("data before handshake")
-                    onFrame(from, FrameCodec.decode(l.open(Wire.body(bytes))))
+                    val frame = FrameCodec.decode(l.open(Wire.body(bytes)))
+                    lastHeardFromCoordinator = clock()
+                    onFrame(from, frame)
                 }
                 else -> throw SecurityException("unknown wire type ${bytes[0]}")
             }
@@ -214,9 +293,18 @@ class Worker(
         heartbeats?.cancel()
         heartbeats = scope.launch {
             var seq = 0L
+            lastHeardFromCoordinator = clock()
             while (isActive) {
                 send(to, Heartbeat(seq++, caps(), welcomed = state == State.ACTIVE))
                 delay(config.heartbeatIntervalMs)
+                // Feature #3: the coordinator sends a roster every second. Silence means it is gone, even if the radio
+                // never reported a disconnect (a phone that dies or loses power doesn't say goodbye).
+                if (roster != null && clock() - lastHeardFromCoordinator > config.deadAfterMissed * config.heartbeatIntervalMs) {
+                    log("MESH coordinator_silent ms=${clock() - lastHeardFromCoordinator}")
+                    transport.disconnect(to)
+                    if (coordinator == to) lostCoordinator()
+                    return@launch
+                }
             }
         }
     }
@@ -224,10 +312,20 @@ class Worker(
     private suspend fun onFrame(from: NodeId, frame: Frame) {
         val m = when (val msg = frame.message) {
             is Welcome -> {
-                if (state != State.ACTIVE) log("MESH welcomed verify=${link?.verifyCode}")
-                state = State.ACTIVE
+                if (state != State.ACTIVE) {
+                    log("MESH welcomed verify=${link?.verifyCode}")
+                    state = State.ACTIVE
+                    noteRejoined()
+                    onActive()
+                }
                 return
             }
+            is Roster -> {
+                roster = msg
+                return
+            }
+            is ItemResult -> return onItemResult(msg.jobId, msg.item, frame.payload, msg.phone)
+            is JobFinished -> return onJobFinished(msg.jobId, msg.error)
             is Denied -> {
                 state = State.DENIED
                 lastError = "declined by the coordinator"
@@ -248,9 +346,22 @@ class Worker(
             is TaskAssign -> msg
             else -> return
         }
-        state = State.ACTIVE // a task means we were admitted, even if the Welcome itself was lost
+        if (state != State.ACTIVE) {
+            state = State.ACTIVE // a task means we were admitted, even if the Welcome itself was lost
+            noteRejoined()
+            onActive()
+        }
         val key = m.jobId to m.taskId
+        // Feature #3: the first task of a job from this coordinator. If we hold other results of the same job (computed
+        // while the old coordinator was gone), hand them all over now, so nobody recomputes them.
+        if (flushed.add(session to m.jobId)) {
+            results.filterKeys { it.first == m.jobId && it != key }.forEach { (k, out) ->
+                log("MESH result_handed_over job=${k.first} task=${k.second}")
+                send(from, TaskResult(k.first, k.second), out)
+            }
+        }
         results[key]?.let { // already done: the coordinator probably lost our result, so just resend it
+            log("MESH result_from_cache job=${m.jobId} task=${m.taskId}")
             send(from, TaskResult(m.jobId, m.taskId), it)
             return
         }
@@ -267,20 +378,31 @@ class Worker(
                 val t0 = clock()
                 executor.execute(frame.payload) to (clock() - t0)
             }
-            if (mySession != session) return@launch // the coordinator went away meanwhile: drop it
             running -= key
             if (out == null) {
                 tasksSkipped++
                 return@launch
             }
-            results[key] = out.first // kept only until JobDone, so a lost result can be resent without recomputing
+            // Kept until JobDone, so a lost result can be resent without recomputing; and if the coordinator went away
+            // meanwhile, a new coordinator asking for the same task gets it from here (feature #3).
+            results[key] = out.first
             tasksExecuted++
+            if (mySession != session) return@launch // not connected to the coordinator that asked: just keep it
             send(from, TaskResult(m.jobId, m.taskId, computeMs = out.second), out.first)
         }
     }
 
+    private fun noteRejoined() {
+        if (lostAt < 0) return
+        lastOutageMs = clock() - lostAt
+        lostAt = -1
+        log("MESH rejoined outage_ms=$lastOutageMs")
+    }
+
     private companion object {
         const val MAX_CACHED_RESULTS = 64
+        /** Without a coordinator, held results are deleted after this long (data minimisation). */
+        const val HOLD_RESULTS_MS = 60_000L
     }
 
     private suspend fun send(to: NodeId, msg: MeshMessage, payload: ByteArray = ByteArray(0)) {

@@ -260,17 +260,20 @@ class SecurityTest {
     }
 
     @Test
-    fun dataMinimisation_workersDropEverythingWhenTheCoordinatorIsLost() = runTest {
+    fun dataMinimisation_workersDropEverythingWhenNoCoordinatorComesBack() = runTest {
         val s = setup(workers = 2, costMs = 1_000)
         val running = backgroundScope.async { s.c.runJob(job(tiles = 12)) }
         advanceTimeBy(2_500) // mid-job: workers hold results and have tasks queued
         assertTrue(s.workers.any { it.heldData().cachedResults > 0 || it.heldData().running > 0 })
         s.net.kill(NodeId("C"), notifyPeers = true)
-        advanceTimeBy(50)
-        s.workers.forEach { assertEquals(Worker.HeldData(0, 0, 0), it.heldData()) }
-        val executed = s.workers.sumOf { it.tasksExecuted }
+        // Feature #3: results are held for a while, in case a new coordinator takes over and needs them...
         advanceTimeBy(5_000)
-        assertEquals(executed, s.workers.sumOf { it.tasksExecuted }, "queued tasks must not keep running for nobody")
+        assertTrue(s.workers.any { it.heldData().cachedResults > 0 }, "held for a possible new coordinator")
+        val executed = s.workers.sumOf { it.tasksExecuted }
+        // ...but nothing new starts for nobody, and once the hold time passes with no coordinator, everything is deleted.
+        advanceTimeBy(60_000)
+        assertEquals(executed, s.workers.sumOf { it.tasksExecuted }, "no new work without a coordinator")
+        s.workers.forEach { assertEquals(Worker.HeldData(0, 0, 0), it.heldData()) }
         assertFalse(running.isCompleted)
     }
 

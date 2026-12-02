@@ -59,6 +59,50 @@ data class Ping(val seq: Long) : MeshMessage
 @Serializable @SerialName("pong")
 data class Pong(val seq: Long) : MeshMessage
 
+/**
+ * Feature #3 (failover). Sent by the coordinator to every admitted phone once a second; doubles as the coordinator's
+ * heartbeat (a phone that hears nothing for a few seconds knows the coordinator is gone). [successors] = admitted phone
+ * names, best first: if the coordinator disappears, the first one still alive takes over (see Succession).
+ */
+@Serializable @SerialName("roster")
+data class Roster(val term: Int, val coordinator: String, val successors: List<String>) : MeshMessage
+
+/**
+ * A worker phone submits a job (any phone can start a job, not only the coordinator). The inputs travel in the payload
+ * (see Blobs). [items] = the job's own item numbers for those inputs: after a failover the submitter resends only the
+ * unfinished items, keeping their numbers, so results that workers already hold still match.
+ */
+@Serializable @SerialName("submit")
+data class SubmitJob(val jobId: String, val stages: List<dev.snh26.mesh.job.Stage>, val items: List<Int>) : MeshMessage
+
+/** Coordinator -> submitter: item [item] of a submitted job finished on [phone]; its output is the payload. */
+@Serializable @SerialName("item")
+data class ItemResult(val jobId: String, val item: Int, val phone: String = "") : MeshMessage
+
+/** Coordinator -> submitter: every submitted item finished (or the job failed: [error]). */
+@Serializable @SerialName("finished")
+data class JobFinished(val jobId: String, val error: String? = null) : MeshMessage
+
+/** Several byte arrays in one payload: [u32 count]([u32 length][bytes])*. */
+object Blobs {
+    fun encode(parts: List<ByteArray>): ByteArray {
+        val buf = ByteBuffer.allocate(4 + parts.sumOf { 4 + it.size }).putInt(parts.size)
+        parts.forEach { buf.putInt(it.size).put(it) }
+        return buf.array()
+    }
+
+    fun decode(b: ByteArray): List<ByteArray> {
+        val buf = ByteBuffer.wrap(b)
+        val n = buf.int
+        if (n < 0 || n > b.size) throw SecurityException("bad blob count")
+        return List(n) {
+            val len = buf.int
+            if (len < 0 || len > buf.remaining()) throw SecurityException("bad blob length")
+            ByteArray(len).also { buf.get(it) }
+        }
+    }
+}
+
 class Frame(val message: MeshMessage, val payload: ByteArray = ByteArray(0))
 
 /**

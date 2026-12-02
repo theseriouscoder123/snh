@@ -5,15 +5,20 @@ import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
+import dev.snh26.mesh.protocol.Blobs
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Denied
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
 import dev.snh26.mesh.protocol.Hello
+import dev.snh26.mesh.protocol.ItemResult
 import dev.snh26.mesh.protocol.JobDone
+import dev.snh26.mesh.protocol.JobFinished
 import dev.snh26.mesh.protocol.Ping
 import dev.snh26.mesh.protocol.Pong
+import dev.snh26.mesh.protocol.Roster
+import dev.snh26.mesh.protocol.SubmitJob
 import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.TaskCancel
@@ -57,6 +62,13 @@ data class MeshConfig(
      */
     val adaptiveFailureDetector: Boolean = true,
     val maxDeadAfterMs: Long = 10_000,
+    /**
+     * Feature #3: if the coordinator disappears, the first phone in line takes over at once; each later phone waits this
+     * much longer per place in line (in case the ones before it are gone too) before taking over itself.
+     */
+    val takeoverStepMs: Long = 6_000,
+    /** Before taking over, keep looking for the old coordinator this long: a dropped link alone isn't a dead coordinator. */
+    val takeoverGraceMs: Long = 3_000,
 )
 
 enum class NodeStatus { ALIVE, SUSPECT, DEAD }
@@ -131,6 +143,10 @@ class Coordinator(
     private val localName: String = transport.localId.v,
     /** Called on the mesh thread for every finished stage of every item (first result only). Drives live UI. */
     private val onTaskDone: (StageDone) -> Unit = {},
+    /** Feature #3: 1 for a fresh mesh; a coordinator that took over after a failure has the old term + 1. */
+    val term: Int = 1,
+    /** Phones admitted by the previous coordinator (from its roster): let back in without another approval tap. */
+    preApproved: Set<String> = emptySet(),
 ) {
     private class WorkerState(
         val id: NodeId,
@@ -176,8 +192,15 @@ class Coordinator(
     internal class RunningJob(
         val id: String,
         val stages: List<Stage>,
-        val onItemDone: (Int, ByteArray) -> Unit,
+        /** (item, output, name of the phone that computed the last stage). */
+        val onItemDone: (Int, ByteArray, String) -> Unit,
         val onStage: suspend (StageDone) -> Unit = {},
+        /**
+         * Feature #3: the job's own number for each item, when only some items are run (a job resubmitted after a
+         * failover). Task ids use these numbers, so a worker still holding a result from the old coordinator recognises
+         * the task and answers from its cache. Null = items are numbered 0, 1, 2...
+         */
+        val itemIds: List<Int>? = null,
     ) {
         /** Input of every task not finished yet (dropped once it finishes: data minimisation). */
         val inputs = mutableMapOf<Int, ByteArray>()
@@ -190,8 +213,10 @@ class Coordinator(
         /** Survey jobs: item -> the ONE phone (node id) that must answer it. Never moved to another phone. */
         val itemPins = mutableMapOf<Int, String>()
 
-        fun taskId(item: Int, stage: Int) = item * stages.size + stage
-        fun itemOf(task: Int) = task / stages.size
+        private val localOf = itemIds?.withIndex()?.associate { it.value to it.index }
+        fun taskId(item: Int, stage: Int) = (itemIds?.get(item) ?: item) * stages.size + stage
+        /** Local item index of a task (-1 if the task isn't part of this run). */
+        fun itemOf(task: Int) = (task / stages.size).let { n -> if (localOf == null) n else localOf[n] ?: -1 }
         fun stageOf(task: Int) = task % stages.size
         fun stage(task: Int) = stages[stageOf(task)]
         fun kindOf(task: Int) = stage(task).kind
@@ -223,7 +248,7 @@ class Coordinator(
     data class PendingJoin(val id: NodeId, val name: String, val verifyCode: String, val caps: Capabilities)
     private val pendingJoins = linkedMapOf<NodeId, PendingJoin>()
     /** Names approved this session: a phone that drops off and reconnects is re-admitted without another tap. */
-    private val approvedNames = mutableSetOf<String>()
+    private val approvedNames = preApproved.toMutableSet()
 
     fun pendingJoins(): List<PendingJoin> = pendingJoins.values.toList()
 
@@ -277,8 +302,15 @@ class Coordinator(
     suspend fun run(job: MeshJob): List<ByteArray> = runPipeline(job.id, listOf(Stage(job.kind)), job.inputs)
 
     /** Pushes every input through [stages] and returns the final outputs in input order. */
-    suspend fun runPipeline(id: String, stages: List<Stage>, inputs: List<ByteArray>): List<ByteArray> {
-        val j = begin(id, stages, onItemDone = { _, _ -> })
+    suspend fun runPipeline(
+        id: String,
+        stages: List<Stage>,
+        inputs: List<ByteArray>,
+        itemIds: List<Int>? = null,
+        onItemDone: (item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _ -> },
+    ): List<ByteArray> {
+        jobSlot.lock() // one job at a time; a job submitted by another phone waits its turn (released in finish)
+        val j = begin(id, stages, onItemDone = onItemDone, itemIds = itemIds)
         inputs.forEach { addItem(j, it) } // all first, then one dispatch: no premature backup copies
         j.closed = true
         if (j.complete) finish(j) else dispatch()
@@ -293,8 +325,9 @@ class Coordinator(
      * phone's reading would be wrong. Never speculated or duplicated.
      */
     suspend fun survey(id: String, kind: String, inputFor: (String) -> ByteArray?): Map<String, ByteArray?> {
+        jobSlot.lock()
         val phones = workers.values.filter { canRun(it, kind) }.mapNotNull { w -> inputFor(w.name)?.let { w to it } }
-        val j = begin(id, listOf(Stage(kind, idempotent = false)), onItemDone = { _, _ -> })
+        val j = begin(id, listOf(Stage(kind, idempotent = false)), onItemDone = { _, _, _ -> })
         phones.forEach { (w, input) -> j.itemPins[addItem(j, input)] = w.id.v }
         j.closed = true
         if (j.complete) finish(j) else dispatch()
@@ -311,7 +344,16 @@ class Coordinator(
         stages: List<Stage>,
         onStage: suspend (StageDone) -> Unit = {},
         onItemDone: (Int, ByteArray) -> Unit,
-    ): PipelineStream = PipelineStream(begin(id, stages, onItemDone, onStage))
+    ): PipelineStream {
+        check(jobSlot.tryLock()) { "the mesh is busy with another job" }
+        return PipelineStream(begin(id, stages, { item, out, _ -> onItemDone(item, out) }, onStage))
+    }
+
+    /** One job at a time (locked when a job begins, unlocked when it finishes). */
+    private val jobSlot = Mutex()
+
+    /** True while a job (this phone's or one submitted by another phone) is running. */
+    val isBusy: Boolean get() = jobSlot.isLocked
 
     inner class PipelineStream internal constructor(private val j: RunningJob) {
         val id: String get() = j.id
@@ -349,12 +391,13 @@ class Coordinator(
     private fun begin(
         id: String,
         stages: List<Stage>,
-        onItemDone: (Int, ByteArray) -> Unit,
+        onItemDone: (Int, ByteArray, String) -> Unit,
         onStage: suspend (StageDone) -> Unit = {},
+        itemIds: List<Int>? = null,
     ): RunningJob {
         check(job == null) { "one job at a time" }
         require(stages.isNotEmpty())
-        val j = RunningJob(id, stages, onItemDone, onStage)
+        val j = RunningJob(id, stages, onItemDone, onStage, itemIds)
         job = j
         pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear()
         workers.values.forEach { it.inFlight.clear() }
@@ -380,6 +423,7 @@ class Coordinator(
         workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(JobDone(j.id))) }
         job = null
         j.finished.complete(Unit)
+        jobSlot.unlock()
     }
 
     private suspend fun onEvent(e: TransportEvent) {
@@ -517,12 +561,47 @@ class Coordinator(
                 if (!m.welcomed) send(from, Frame(Welcome)) // our Welcome was lost
             }
             is TaskResult -> onResult(from, m, frame.payload)
+            is SubmitJob -> runSubmitted(from, m, Blobs.decode(frame.payload))
             is Pong -> {
                 seen(w) // any authenticated frame proves the phone is alive, not just heartbeats
                 pings[m.seq]?.complete(Unit)
             }
             else -> Unit
         }
+    }
+
+    /**
+     * Feature #3: a job submitted by another phone. Runs when the mesh is free; each finished item goes straight back to
+     * the submitter, which keeps them (so after a failover it only resends what is missing).
+     */
+    private fun runSubmitted(owner: NodeId, m: SubmitJob, inputs: List<ByteArray>) {
+        if (inputs.size != m.items.size || m.stages.isEmpty()) return
+        log("MESH job_submitted job=${m.jobId} by=${nameOf(owner)} items=${inputs.size} term=$term")
+        scope.launch {
+            val error = try {
+                runPipeline(m.jobId, m.stages, inputs, itemIds = m.items) { local, out, phone ->
+                    scope.launch { send(owner, Frame(ItemResult(m.jobId, m.items[local], phone), out)) }
+                }
+                null
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            send(owner, Frame(JobFinished(m.jobId, error)))
+        }
+    }
+
+    private var lastRosterAt = -1L
+
+    /** Feature #3: the line of succession, sent every second to every admitted phone (also the coordinator's heartbeat). */
+    private suspend fun sendRoster(now: Long) {
+        if (lastRosterAt >= 0 && now - lastRosterAt < config.heartbeatIntervalMs) return
+        lastRosterAt = now
+        val admitted = workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }
+        val successors = Succession.order(admitted.filter { it.status == NodeStatus.ALIVE }.map {
+            Succession.Candidate(it.name, it.caps.cpuCores, it.caps.ramMb, it.caps.batteryPct, it.caps.charging)
+        })
+        val r = Frame(Roster(term, localName, successors))
+        admitted.forEach { send(it.id, r) }
     }
 
     /** Liveness from a non-heartbeat frame (result, pong): refresh lastSeen and revive a SUSPECT phone. */
@@ -583,7 +662,7 @@ class Coordinator(
         val j = job ?: return
         if (m.jobId != j.id) return
         val t = m.taskId
-        if (j.itemOf(t) >= j.items) return
+        if (j.itemOf(t) !in 0 until j.items) return
         val kind = j.kindOf(t)
         val now = clock()
         val w = workers[from]
@@ -629,7 +708,7 @@ class Coordinator(
         j.onStage(info)
         if (isFinal) {
             j.finals[item] = payload
-            j.onItemDone(item, payload)
+            j.onItemDone(item, payload, nameOf(from))
         } else {
             // The output of this stage is the input of the next. It goes to the FRONT of the queue: finishing items
             // already in flight keeps latency low and lets later items fill the earlier stages behind them.
@@ -712,7 +791,7 @@ class Coordinator(
         val item = j.itemOf(t)
         j.finals[item] = ByteArray(0)
         log("MESH survey_missing job=${j.id} item=$item node=${j.itemPins[item]}")
-        j.onItemDone(item, ByteArray(0))
+        j.onItemDone(item, ByteArray(0), "")
         if (j.complete) finish(j)
     }
 
@@ -776,6 +855,7 @@ class Coordinator(
 
     private suspend fun tick() {
         val now = clock()
+        sendRoster(now)
         // The coordinator's own phone has no heartbeat, so re-read its capabilities here (e.g. it just got internet).
         if (local != null) workers[transport.localId]?.let { me ->
             val caps = local.caps()
