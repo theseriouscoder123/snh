@@ -173,7 +173,12 @@ class Coordinator(
      * The job being run: a pipeline of [stages] that items flow through. A plain job is a one-stage pipeline.
      * Task id = item × stages + stage, so for a one-stage job the task id is simply the item index.
      */
-    internal class RunningJob(val id: String, val stages: List<Stage>, val onItemDone: (Int, ByteArray) -> Unit) {
+    internal class RunningJob(
+        val id: String,
+        val stages: List<Stage>,
+        val onItemDone: (Int, ByteArray) -> Unit,
+        val onStage: suspend (StageDone) -> Unit = {},
+    ) {
         /** Input of every task not finished yet (dropped once it finishes: data minimisation). */
         val inputs = mutableMapOf<Int, ByteArray>()
         val done = mutableSetOf<Int>()
@@ -271,7 +276,7 @@ class Coordinator(
 
     /** Pushes every input through [stages] and returns the final outputs in input order. */
     suspend fun runPipeline(id: String, stages: List<Stage>, inputs: List<ByteArray>): List<ByteArray> {
-        val j = begin(id, stages) { _, _ -> }
+        val j = begin(id, stages, onItemDone = { _, _ -> })
         inputs.forEach { addItem(j, it) } // all first, then one dispatch: no premature backup copies
         j.closed = true
         if (j.complete) finish(j) else dispatch()
@@ -283,8 +288,12 @@ class Coordinator(
      * Opens a pipeline that accepts items over time (e.g. one per spoken sentence). [onItemDone] is called on the mesh
      * thread as each item leaves the last stage. Call [PipelineStream.close] to finish, or [PipelineStream.abort] to stop.
      */
-    fun openPipeline(id: String, stages: List<Stage>, onItemDone: (Int, ByteArray) -> Unit): PipelineStream =
-        PipelineStream(begin(id, stages, onItemDone))
+    fun openPipeline(
+        id: String,
+        stages: List<Stage>,
+        onStage: suspend (StageDone) -> Unit = {},
+        onItemDone: (Int, ByteArray) -> Unit,
+    ): PipelineStream = PipelineStream(begin(id, stages, onItemDone, onStage))
 
     inner class PipelineStream internal constructor(private val j: RunningJob) {
         val id: String get() = j.id
@@ -319,10 +328,15 @@ class Coordinator(
         }
     }
 
-    private fun begin(id: String, stages: List<Stage>, onItemDone: (Int, ByteArray) -> Unit): RunningJob {
+    private fun begin(
+        id: String,
+        stages: List<Stage>,
+        onItemDone: (Int, ByteArray) -> Unit,
+        onStage: suspend (StageDone) -> Unit = {},
+    ): RunningJob {
         check(job == null) { "one job at a time" }
         require(stages.isNotEmpty())
-        val j = RunningJob(id, stages, onItemDone)
+        val j = RunningJob(id, stages, onItemDone, onStage)
         job = j
         pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear()
         workers.values.forEach { it.inFlight.clear() }
@@ -592,7 +606,9 @@ class Coordinator(
         val item = j.itemOf(t)
         val stage = j.stageOf(t)
         val isFinal = stage == j.stages.lastIndex
-        onTaskDone(StageDone(j.id, item, stage, kind, nameOf(from), payload, m.computeMs, isFinal, now))
+        val info = StageDone(j.id, item, stage, kind, nameOf(from), payload, m.computeMs, isFinal, now)
+        onTaskDone(info)
+        j.onStage(info)
         if (isFinal) {
             j.finals[item] = payload
             j.onItemDone(item, payload)
