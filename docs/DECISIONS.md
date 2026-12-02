@@ -4,6 +4,27 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-013 — Plugins (#5): WebAssembly in the WebView, validated by Chicory, signed with ECDSA P-256
+**Date:** 2 Dec 2026 (after the WebAssembly spike, see RESULTS.md)
+**Decision:** Go for real plugins rather than the fallback (signed recipes).
+- *Runtime on phones:* the system WebView's WebAssembly engine, off-screen, with network/file/content access off and the
+  module instantiated with no imports. It is JIT-compiled: 10–19 ms per test tile vs 6–8 ms for built-in Kotlin, on the
+  emulator.
+- *Validator and JVM runtime:* Chicory, a pure-Java WebAssembly interpreter. It parses every plugin before install
+  (rejects any import, missing `memory`/`alloc`/`run` exports, or a memory maximum above 16 MiB) and runs the plugins in
+  JVM tests. It is not used to run plugins on phones: about 1,000× slower than Kotlin on the emulator.
+- *Calling convention:* bytes in, bytes out (`alloc(len)`, `run(ptr, len) -> (outPtr << 32) | outLen`), a fresh instance
+  per task.
+- *Limits:* memory via the module's declared maximum (which the WebView enforces); time via killing the WebView's renderer
+  process (Android 10+, which covers all three phones), handled so the app survives.
+- *Packages:* manifest + code + ECDSA P-256 signature (built into Android 12, unlike Ed25519). A phone installs only from
+  publishers it trusts, shown as a fingerprint and confirmed by the user.
+**Why:** Native speed matters for a compute mesh, and the WebView is on every phone. The sandbox rests on WebAssembly's
+own isolation plus "no imports", which is simple to explain and to check.
+**Trade-offs:** All WebViews in the app share one renderer process, so killing it stops every plugin running at that
+moment (they are retried). Plugin authors must write WebAssembly (WAT, or any language that compiles to it). Behaviour
+depends on each phone's WebView version (updated through Play).
+
 ## D-012 — Sensing mesh: "survey" jobs (every phone answers for itself), synced capture by half-RTT offsets
 **Date:** 2 Dec 2026
 **Decision:** Feature #6 adds `Coordinator.survey(id, kind, inputFor)`: one task per capable phone, each pinned to that

@@ -68,6 +68,9 @@ class MeshEngine {
   Future<void> meshJob() => _methods.invokeMethod('meshJob');
   Future<void> localJob() => _methods.invokeMethod('localJob');
   Future<void> rttTest() => _methods.invokeMethod('rttTest');
+
+  /// Feature #5 spike: one fractal tile via Kotlin, the Chicory WebAssembly interpreter and the WebView (this phone).
+  Future<void> wasmBenchmark() => _methods.invokeMethod('wasmBenchmark');
   Future<void> throughputTest() => _methods.invokeMethod('throughputTest');
   Future<void> soakTest({int minutes = 10}) => _methods.invokeMethod('soakTest', {'minutes': minutes});
 

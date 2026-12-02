@@ -304,6 +304,27 @@ object MeshEngine {
         bench("mesh_job_ms", clock() - t0, "tiles=$TILES rounds=$rounds workers=${aliveIds().size} result=${result.take(12)}")
     }
 
+    /**
+     * Feature #5 spike: the same fractal tile via built-in Kotlin, the Chicory WebAssembly interpreter and the WebView's
+     * WebAssembly engine, on this device only. Tagged with the real device type (not "sim"): the compute is real.
+     */
+    fun wasmBenchmark() {
+        if (busy != null || role == null) return
+        busy = "WASM benchmark"
+        val devEnv = if (isEmulator()) "emulator" else "real"
+        scope.launch {
+            try {
+                WasmBench.run(app, { metric, value, extra ->
+                    log("BENCH spike=wasm env=$devEnv dev=$deviceName metric=$metric value=$value $extra")
+                }, ::log)
+            } catch (e: Exception) {
+                log("MESH wasm_bench_failed error=${e.message}")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
     /** Baseline: the same job on this phone alone, no network. */
     fun localJob() {
         if (busy != null || role == null) return

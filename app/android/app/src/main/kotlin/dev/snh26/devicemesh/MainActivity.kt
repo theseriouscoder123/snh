@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
                 "simRevive" -> { MeshEngine.simRevive(call.argument("name")!!); result.success(null) }
                 "meshJob" -> { MeshEngine.meshJob(); result.success(null) }
                 "localJob" -> { MeshEngine.localJob(); result.success(null) }
+                "wasmBenchmark" -> { MeshEngine.wasmBenchmark(); result.success(null) }
                 "rttTest" -> { MeshEngine.rttTest(); result.success(null) }
                 "throughputTest" -> { MeshEngine.throughputTest(); result.success(null) }
                 "soakTest" -> { MeshEngine.soakTest(call.argument<Int>("minutes") ?: 10); result.success(null) }

@@ -32,6 +32,9 @@ Add a row **the moment** something is introduced.
 | Vosk model `vosk-model-small-en-us-0.15` (Alpha Cephei) | 0.15 | English speech recognition, bundled in the APK (same) | Apache-2.0 | app |
 | ML Kit Translation (on-device) | 17.0.3 | Feature #2: Hindi ⇄ English translation offline; language models (~30 MB each) downloaded once per phone by Google | ML Kit Terms of Service (free) | app |
 | Android TextToSpeech (platform API) | Android 8+ | Feature #2: speaks the translation; also renders the synthetic self-test sentence | Platform API | app |
+| Chicory runtime (Dylibso) | 1.7.5 | Feature #5: pure-Java WebAssembly runtime; validates plugins on phones and runs them in JVM tests | Apache-2.0 | mesh-core |
+| Chicory wabt (`wat2wasm` in pure Java) | 1.7.5 | Feature #5: compiles plugin sources (`.wat`) to `.wasm`, build and tests only (not shipped) | Apache-2.0 | mesh-core (test) |
+| Android System WebView (platform component) | per phone | Feature #5: runs WebAssembly plugins JIT-compiled, sandboxed (no network/files, no imports) | Platform component | app |
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |

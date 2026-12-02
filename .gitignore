@@ -32,3 +32,4 @@ sample_photos/*.jpg
 
 # Offline speech models (feature #2), ~80 MB: fetched by tools/fetch_models.py, not committed
 app/android/app/src/main/assets/vosk-*/
+app/android/app/src/main/assets/plugins/

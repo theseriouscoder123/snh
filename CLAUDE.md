@@ -52,6 +52,7 @@ Packages: `dev.snh26.mesh` (mesh-core), `dev.snh26.devicemesh` (app). Applicatio
   Use `kotlinx-coroutines-test` virtual time for anything timing-based.
 - Dart: `cd app && flutter analyze && flutter test`.
 - Speech models (once, not committed): `python tools/fetch_models.py`.
+- Plugins (after editing `plugins/*/plugin.wat`; output not committed): `./gradlew :mesh-core:buildPlugins`.
 - APK: `cd app && flutter build apk --release --split-per-abi` (~150 MB per CPU type), then
   `powershell -File tools/install_all.ps1` (picks each phone's APK).
 - Measurements: `powershell -File tools/collect_logs.ps1` (pulls BENCH/MESH/SETUP logcat from every phone and summarises).

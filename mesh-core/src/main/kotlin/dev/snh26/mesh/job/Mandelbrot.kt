@@ -106,6 +106,18 @@ object Mandelbrot {
         return -1
     }
 
+    /**
+     * The tile in the binary layout the WebAssembly fractal plugin reads (plugins/mandelbrot/plugin.wat): six i32s,
+     * maxIter, padding, three f64s, then the colour band table (WebAssembly has no log(), so the host sends it).
+     */
+    fun pluginInput(t: FractalTile): ByteArray {
+        val bands = bandTable(t.maxIter)
+        return java.nio.ByteBuffer.allocate(56 + bands.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(t.x).putInt(t.y).putInt(t.w).putInt(t.h).putInt(t.width).putInt(t.height).putInt(t.maxIter).putInt(0)
+            .putDouble(t.centerX).putDouble(t.centerY).putDouble(t.scale)
+            .put(bands).array()
+    }
+
     /** Places tile results into one width×height image (row-major, one byte per pixel). */
     fun assemble(tiles: List<FractalTile>, results: List<ByteArray>): ByteArray {
         require(tiles.isNotEmpty() && tiles.size == results.size)

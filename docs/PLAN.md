@@ -45,7 +45,7 @@ on the laptop first (JVM tests, Dart tests, simulator), then test on all phones 
 | 2 | **Live interpreter**: mic → speech-to-text → translate → speak, each on a different phone, offline, Hindi ⇄ English (both directions) | 🎬 Demo A | Medium. Vosk speech models bundled in the APK; ML Kit translation models download once |
 | 3 | **Kill the coordinator**: failover to the most capable remaining phone, finishing from results workers hold; any phone can submit jobs | 🎬 Demo B | High. Fallback: kill a worker mid-pipeline |
 | 4 | **Disaster photo triage + on-device privacy blur**: faces blurred on the owner's phone before sending; summary out via the online phone | 🎬 Demo C | Low–medium |
-| 5 | **Plugin marketplace**: sandboxed, signed WebAssembly plugins shared phone-to-phone over the mesh, installed with consent, advertised as capabilities | 🎬 Demo D | High. 1–2 h runtime test first; fallback: signed pipeline recipes |
+| 5 | **Plugin marketplace**: sandboxed, signed WebAssembly plugins shared phone-to-phone over the mesh, installed with consent, advertised as capabilities | 🎬 Demo D | Medium. Runtime test done 2 Dec: GO with WebView + Chicory validator (D-013); fallback: signed pipeline recipes |
 | 6 | **Sensing mesh + remote camera**: room snapshot (noise, light, motion, battery); another phone as camera; synchronized multi-phone capture | 10 s cut | Low–medium |
 | 7 | **Join by QR code** | Opening shot | Low |
 | 8 | **Live task chart + "Why this phone?"** | In every demo | Low–medium |

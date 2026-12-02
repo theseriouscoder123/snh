@@ -32,6 +32,7 @@ class DiagnosticsScreen extends StatelessWidget {
                     FilledButton.tonal(onPressed: idle ? engine.meshJob : null, child: const Text('Hash job across mesh')),
                   ],
                   FilledButton.tonal(onPressed: idle ? engine.localJob : null, child: const Text('Job on this phone only')),
+                  FilledButton.tonal(onPressed: idle ? engine.wasmBenchmark : null, child: const Text('WASM plugin speed')),
                 ]),
               ),
               if (state.busy != null) LinearProgressIndicator(semanticsLabel: state.busy),

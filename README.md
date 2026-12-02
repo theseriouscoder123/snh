@@ -196,6 +196,9 @@ Android SDK 36; **2–4 Android 8+ phones with Google Play services** for the re
 # Offline speech models for the live interpreter (once; ~80 MB, not committed)
 python tools/fetch_models.py
 
+# WebAssembly plugins bundled in the app (compiled from plugins/*/plugin.wat; not committed)
+./gradlew :mesh-core:buildPlugins
+
 # App
 cd app
 flutter analyze && flutter test

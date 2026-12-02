@@ -260,3 +260,33 @@ End to end: request over Nearby (M04 → Pixel), HTTPS fetch on the Pixel, answe
 with approval off. The Pixel's disconnect afterwards was deliberate (detected via Nearby disconnect, 1.4 s after last heard).
 Runs 4b (RTT/throughput) and 4c (10-min soak): not yet run.
 
+
+## Spike — WebAssembly plugins for feature #5 (2 Dec 2026)
+
+Question: can phones run plugins shared over the mesh safely and fast enough? The test plugin is the fractal tile renderer,
+written in WebAssembly text (`plugins/mandelbrot/plugin.wat`, 496 bytes compiled). Its output must be **byte-identical**
+to the built-in Kotlin renderer, and it was in every run below.
+
+**Speed: one 100×75 tile, 1,000 iterations (best of several runs).**
+
+| Runtime | Laptop JVM (`env=jvm`) | Emulator x86_64 (`env=emulator`) |
+|---|---|---|
+| Built-in Kotlin | 10 ms | 6–8 ms |
+| Chicory (pure-Java WebAssembly interpreter) | 840 ms (84×) | 5,986–7,280 ms (~1,000×) |
+| WebView WebAssembly (JIT-compiled) | n/a | 10–19 ms (8–15 ms compute) |
+
+Emulator numbers aren't phone numbers. Re-run on the phones with Diagnostics → "WASM plugin speed".
+
+**Sandbox: all checked by tests (JVM) or on the emulator.**
+- A plugin that imports anything (e.g. WASI `fd_write`) is rejected before it runs. Garbage or incomplete modules are rejected.
+- Memory: the plugin must declare a maximum within the cap (16 MiB). Growing past it fails and the task crashes cleanly.
+  Initial memory above the cap is refused.
+- Out-of-bounds access traps ("limit is 65536") and only fails that task. A plugin claiming a 2 GB output is refused.
+- Runaway loop: Chicory stops it at the time limit (JVM test). In the WebView, the app kills the renderer process after the
+  limit: stopped after 2,007–2,012 ms, the app process survived, and the next run started a fresh sandbox (emulator).
+- Signed packages (ECDSA P-256): altered code, a fixed-up hash, or re-signing by another key are all caught (JVM).
+  Sign + verify on Android's own crypto took 15 ms (emulator).
+- Mesh: a fractal job of kind `plugin.mandelbrot` ran only on phones with the plugin and assembled to the same image (env=fake).
+
+**Verdict: GO for real WebAssembly plugins (#5).** Use the WebView as the runtime on phones and Chicory as the validator
+(and the JVM test runtime). See D-013.
