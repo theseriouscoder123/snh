@@ -290,3 +290,20 @@ Emulator numbers aren't phone numbers. Re-run on the phones with Diagnostics →
 
 **Verdict: GO for real WebAssembly plugins (#5).** Use the WebView as the runtime on phones and Chicory as the validator
 (and the JVM test runtime). See D-013.
+
+## Feature #3 — failover (2 Dec 2026, simulated only: `env=fake`)
+
+FakeNetwork (40 ms ± 10 ms links), one coordinator plus 3 workers, approval on, coordinator killed with no goodbye.
+- Coordinator death → new coordinator (most cores) admitted both other phones: **8,200 ms**. That is 5 s silence
+  detection, 3 s grace (in case the coordinator is only out of reach), then rejoining. No approval taps needed.
+- Fractal job (24 tiles, 1.2 s each) submitted by a worker, coordinator killed at 12/24 done: finished with the correct
+  image. The 12 missing tiles were resent; 10 results computed during the outage were handed over instead of recomputed;
+  the surviving phones computed 24 tiles in total, so no tile was computed twice.
+- Submitter first in line: it took over and finished its own job. First in line dead too: the next one took over after
+  its turn (6 s later) and the job finished.
+- An unknown phone joining the new coordinator still needs approval.
+- Earlier simulated benchmarks re-run with the roster traffic: fast + slow 8,236 ms (was 8,230), tail without
+  speculation 9,814 ms (was 9,817).
+
+Real phones: not yet run. Demo B plan: start a fractal on a worker, put the coordinator in airplane mode, watch the
+mesh re-form and the image finish. Measure with `failover_rejoin_ms` (BENCH, on each worker).

@@ -11,13 +11,14 @@ import androidx.core.content.ContextCompat
 import dev.snh26.mesh.Coordinator
 import dev.snh26.mesh.CoordinatorEvent
 import dev.snh26.mesh.StageDone
-import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
+import dev.snh26.mesh.MeshNode
 import dev.snh26.mesh.Worker
 import dev.snh26.mesh.LiveInterpreter
 import dev.snh26.mesh.job.Interpreter
 import dev.snh26.mesh.job.Sensing
+import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.FractalTile
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.GatewayRequest
@@ -70,8 +71,10 @@ object MeshEngine {
     private var sessionStart = 0L
     private val timeline = ArrayDeque<JSONObject>()
     private var eventsSeen = 0
-    private var coordinator: Coordinator? = null
-    private var worker: Worker? = null
+    /** This phone in the mesh. Feature #3: a worker can become the coordinator mid-session (failover). */
+    private var node: MeshNode? = null
+    private val coordinator: Coordinator? get() = node?.coordinator
+    private val worker: Worker? get() = node?.worker
     private var role: Role? = null
     private var deviceName = ""
     /** Shown on the coordinator's screen so people can type it on their phones. Never logged. */
@@ -163,20 +166,25 @@ object MeshEngine {
             } else {
                 NearbyTransport(app, name, ::log).also { transport = it }
             }
+            val n = MeshNode(
+                t, scope, secret, ::capabilities, ex.byKind, config, ::clock, env, ::log,
+                onTaskDone = ::onTaskDone,
+                onTookOver = { term, lost ->
+                    this@MeshEngine.role = Role.COORDINATOR
+                    note("warn", "Coordinator $lost was lost: this phone took over (term $term)")
+                },
+                // In the simulator the coordinator pretends to be offline, so shared internet visibly goes through a
+                // simulated phone (which really uses this phone's connection). The coordinator phone computes too.
+                localCaps = if (simulated) ({ capabilities().let { c -> c.copy(kinds = c.kinds - TaskKinds.FETCH) } }) else ::capabilities,
+                onRejoined = { ms ->
+                    bench("failover_rejoin_ms", ms, "role=worker")
+                    note("info", "Rejoined the mesh after the coordinator was lost (${"%.1f".format(ms / 1000.0)} s)")
+                },
+            )
+            node = n
             when (role) {
-                // The coordinator phone computes too (Phase 1): it's often the fastest phone in the room.
-                Role.COORDINATOR -> coordinator = Coordinator(
-                    t, scope, secret, config, ::clock, env, ::log,
-                    // In the simulator the coordinator pretends to be offline, so shared internet visibly goes
-                    // through a simulated phone (which really uses this phone's connection).
-                    local = LocalCompute(
-                        if (simulated) ({ capabilities().let { c -> c.copy(kinds = c.kinds - TaskKinds.FETCH) } }) else ::capabilities,
-                        ex.byKind,
-                    ),
-                    localName = name,
-                    onTaskDone = ::onTaskDone,
-                ).also { it.start() }
-                Role.WORKER -> worker = Worker(t, scope, secret, ::capabilities, ex.byKind, config, ::log).also { it.start() }
+                Role.COORDINATOR -> n.startCoordinator()
+                Role.WORKER -> n.startWorker()
             }
             simNet?.let { net -> simWorkers = startSimPhones(net, secret, config, ex) }
         }
@@ -214,8 +222,7 @@ object MeshEngine {
         transport = null
         simNet = null
         simWorkers = emptyList()
-        coordinator = null
-        worker = null
+        node = null
         executors?.speech?.shutdown()
         executors = null
         live = null
@@ -349,7 +356,8 @@ object MeshEngine {
     }
 
     /** Runs [job] across the mesh with start/done/error events; [onDone] turns raw results into a summary. */
-    private fun runUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) =
+    private fun runUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) {
+        if (coordinator == null) return submitUseCase(label, job, meta, onDone)
         action(label) {
             note("job", "Started ${kindLabel(job.kind)}: ${job.inputs.size} tasks")
             emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size) + meta)
@@ -367,6 +375,39 @@ object MeshEngine {
                 throw e
             }
         }
+    }
+
+    /**
+     * Feature #3: a job started on a WORKER phone. It goes to the coordinator, and results stream back here. If the
+     * coordinator is lost, the job pauses and continues with whichever phone takes over (MeshNode resends what is missing).
+     */
+    private fun submitUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) {
+        val n = node ?: return
+        if (busy != null || worker?.state != Worker.State.ACTIVE) return
+        busy = label
+        scope.launch {
+            note("job", "Started ${kindLabel(job.kind)} from this phone: ${job.inputs.size} tasks")
+            emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size) + meta)
+            val t0 = clock()
+            val byPhone = mutableMapOf<String, Int>()
+            try {
+                val results = n.submit(job.id, listOf(Stage(job.kind)), job.inputs) { item, out, phone ->
+                    byPhone[phone] = (byPhone[phone] ?: 0) + 1
+                    // After this phone took over, its own coordinator reports each tile (onTaskDone): don't send it twice.
+                    if (coordinator == null) emitTask(job.id, item, phone, job.kind, out, computeMs = 0, stage = 0, final = true)
+                }
+                val ms = clock() - t0
+                bench("${job.kind}_job_ms", ms, "tasks=${job.inputs.size} submitted_from=worker")
+                onDone(results, ms)
+                note("done", "${kindLabel(job.kind).replaceFirstChar { it.uppercase() }} finished in ${"%.1f".format(ms / 1000.0)} s")
+                emit(mapOf("type" to "done", "jobId" to job.id, "kind" to job.kind, "ms" to ms, "byPhone" to byPhone))
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "jobId" to job.id, "message" to (e.message ?: e.javaClass.simpleName)))
+            } finally {
+                busy = null
+            }
+        }
+    }
 
     /** Use case A. */
     fun fractalJob(width: Int, height: Int, tilesX: Int, tilesY: Int, maxIter: Int) {
@@ -553,15 +594,19 @@ object MeshEngine {
     private fun onTaskDone(d: StageDone) {
         if (isInterpreterKind(d.kind)) return onInterpreterStage(d)
         if (d.kind == Sensing.SENSE || d.kind == Sensing.CAMERA) return // results arrive as one "sensing" event
+        emitTask(d.jobId, d.item, d.phone, d.kind, d.output, d.computeMs, d.stage, d.isFinal)
+    }
+
+    private fun emitTask(jobId: String, item: Int, phone: String, kind: String, output: ByteArray, computeMs: Long, stage: Int, final: Boolean) {
         val base = mapOf(
-            "type" to "task", "jobId" to d.jobId, "taskId" to d.item, "phone" to d.phone,
-            "stage" to d.stage, "kind" to d.kind, "computeMs" to d.computeMs, "final" to d.isFinal,
+            "type" to "task", "jobId" to jobId, "taskId" to item, "phone" to phone,
+            "stage" to stage, "kind" to kind, "computeMs" to computeMs, "final" to final,
         )
-        val extra: Map<String, Any?> = when (d.kind) {
-            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(d.item)?.let { t ->
-                mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to d.output)
+        val extra: Map<String, Any?> = when (kind) {
+            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(item)?.let { t ->
+                mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to output)
             } ?: emptyMap()
-            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to d.output.decodeToString())
+            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to output.decodeToString())
             else -> emptyMap()
         }
         emit(base + extra)

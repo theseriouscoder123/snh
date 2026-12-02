@@ -4,6 +4,31 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-014 — Failover: roster with a line of succession, takeover in turn, jobs from any phone
+**Date:** 2 Dec 2026
+**Decision:** Feature #3. The coordinator is no longer a single point of failure.
+- *Roster:* every second the coordinator sends each admitted phone the line of succession (`Succession.order`: enough
+  power first, i.e. charging or battery ≥30 %, then CPU cores, then RAM, then name). It doubles as the coordinator's
+  heartbeat: a worker that hears nothing for 5 s treats the coordinator as gone, even with no disconnect reported.
+- *Takeover in turn:* each phone waits `3 s grace + place in line × 6 s`, looking for the old or a new coordinator
+  meanwhile. If it finds none, it becomes coordinator itself (`MeshNode` turns its Worker into a Coordinator on the same
+  transport, term + 1). There is no voting: every phone follows the same list from the last roster. The grace period
+  means a dropped link alone (the coordinator is fine) leads to a rejoin, not a second coordinator.
+- *Admission:* the new coordinator lets in the phones from the old roster without approval taps (they were approved
+  already). Unknown phones still need approval.
+- *Jobs from any phone:* a worker can submit a job (`SubmitJob`). Results stream back to it (`ItemResult`, with the phone
+  that computed each one), and it keeps them. After a takeover it resends only the missing items, under their original
+  item numbers.
+- *Nothing computed twice:* workers keep finished results through the outage (deleted after 60 s if no coordinator
+  returns). On the first task of a job from the new coordinator, a worker hands over every result of that job it holds.
+**Measured (env=fake, 3 workers):** coordinator death → new coordinator with all phones in **8.2 s** (5 s detection
++ 3 s grace + rejoin). A 24-tile job killed at 12/24 finished correctly; the surviving phones computed exactly 24 tiles,
+10 of them handed over from the outage. Earlier benchmarks are unchanged within noise (8,236 vs 8,230 ms).
+**Trade-offs:** Split brain is possible if the mesh is partitioned for longer than the grace period. Each side then has
+a coordinator, and they don't merge (documented, not handled). A job submitted by the coordinator itself dies with it,
+because the submitter holds the job; for the demo, the job is started on a worker. Failover takes ~8 s, chosen over
+faster detection that would cause false takeovers on jittery links (Phase 6 saw 6 s heartbeat gaps).
+
 ## D-013 — Plugins (#5): WebAssembly in the WebView, validated by Chicory, signed with ECDSA P-256
 **Date:** 2 Dec 2026 (after the WebAssembly spike, see RESULTS.md)
 **Decision:** Go for real plugins rather than the fallback (signed recipes).

@@ -152,6 +152,17 @@ class SessionScreen extends StatelessWidget {
   List<Widget> _worker(BuildContext context) => [
         _WorkerStatusCard(state),
         _AbilitiesCard(state, engine),
+        // Feature #3: any phone can start a job, not only the coordinator. If the coordinator is lost on the way, the
+        // job pauses and finishes with whichever phone takes over.
+        _UseCase(
+          icon: Icons.auto_awesome,
+          title: 'Mesh fractal (start it from this phone)',
+          subtitle: 'The coordinator splits it across the mesh. Keeps going if the coordinator is lost.',
+          hint: state.workerState == WorkerJoinState.active ? 'Ready' : 'Join the mesh first',
+          warn: state.workerState != WorkerJoinState.active,
+          enabled: state.busy == null && state.workerState == WorkerJoinState.active,
+          open: () => FractalScreen(engine: engine),
+        ),
         ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
         ListTile(
           leading: const Icon(Icons.inventory_2_outlined),
@@ -159,8 +170,11 @@ class SessionScreen extends StatelessWidget {
           subtitle: Text(state.heldResults == 0 && state.runningTasks == 0
               ? 'Nothing. Results are deleted as soon as the job ends.'
               : '${state.heldResults} results (${(state.heldBytes / 1024).toStringAsFixed(1)} KB) · '
-                  '${state.runningTasks} tasks queued. Deleted when the job ends or the coordinator leaves.'),
+                  '${state.runningTasks} tasks queued. Deleted when the job ends, or 60 s after the coordinator is lost '
+                  'if no other phone takes over.'),
         ),
+        // What happened on this phone (e.g. "Rejoined the mesh after the coordinator was lost", privacy notices).
+        Card(child: TimelineList(entries: state.timeline, max: 5)),
       ];
 }
 
