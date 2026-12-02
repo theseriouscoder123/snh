@@ -29,3 +29,30 @@ Optional mitigation: a 20-minute 2-phone smoke test after Phase 2.
 
 ## Participant, in parallel
 Check the kick-off email for the exact submission time/platform and whether an APK is required.
+
+
+---
+
+# Plan v2: feature build to the deadline (approved 2 Dec 2026)
+
+Phases 1–5 and most of Phase 6 are done (see RESULTS.md). The build window now runs to the **deadline: 6 Dec 2026,
+11:59 pm IST**; aim to submit the evening of 6 Dec with a few hours' buffer. Same working rule as before: build and verify
+on the laptop first (JVM tests, Dart tests, simulator), then test on all phones together (participant is adding a 4th phone).
+
+| # | Feature | Video? | Risk / fallback |
+|---|---|---|---|
+| 1 | **Pipeline jobs**: items flow through stages that need different abilities; stages overlap across phones; streams stay open for live input; stages can be pinned to a phone (falls back if it dies) | Powers demo A | Medium |
+| 2 | **Live interpreter**: mic → speech-to-text → translate → speak, each on a different phone, offline, Hindi ⇄ English (both directions) | 🎬 Demo A | Medium. Vosk speech models bundled in the APK; ML Kit translation models download once |
+| 3 | **Kill the coordinator**: failover to the most capable remaining phone, finishing from results workers hold; any phone can submit jobs | 🎬 Demo B | High. Fallback: kill a worker mid-pipeline |
+| 4 | **Disaster photo triage + on-device privacy blur**: faces blurred on the owner's phone before sending; summary out via the online phone | 🎬 Demo C | Low–medium |
+| 5 | **Plugin marketplace**: sandboxed, signed WebAssembly plugins shared phone-to-phone over the mesh, installed with consent, advertised as capabilities | 🎬 Demo D | High. 1–2 h runtime test first; fallback: signed pipeline recipes |
+| 6 | **Sensing mesh + remote camera**: room snapshot (noise, light, motion, battery); another phone as camera; synchronized multi-phone capture | 10 s cut | Low–medium |
+| 7 | **Join by QR code** | Opening shot | Low |
+| 8 | **Live task chart + "Why this phone?"** | In every demo | Low–medium |
+| 9 | **Trust controls**: battery floor, charging-only, CPU cap, thermal back-off, "mesh is using your mic/camera" indicator, "What ran on my phone" log, remove/ban | 5 s cut | Low |
+
+Schedule: 2 Dec #1 + #2 · 3 Dec #2 finish, #6, WebAssembly test · 4 Dec #3, phone run 4b + NON_DISRUPTIVE A/B ·
+5 Dec #5, #8, #9, #7, full phone re-test · 6 Dec UX overhaul, video, README, submit.
+
+Video (~4 min): hook + QR join → A interpreter → C photo triage → B kill the coordinator → D marketplace → architecture,
+measured results, sensing cut, scalability, next steps.

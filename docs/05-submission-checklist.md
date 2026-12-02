@@ -1,6 +1,6 @@
-# 05 — Submission checklist (due 6 Dec 2026; exact time TBC)
+# 05 — Submission checklist (due 6 Dec 2026, 11:59 pm IST)
 
-Plan to submit by **the evening of 5 Dec**, leaving 6 Dec as buffer. Late or broken links are the participant's problem under the rules.
+Deadline **6 Dec 2026, 11:59 pm IST**. Plan to submit on the evening of 6 Dec, leaving a few hours of buffer. Late or broken links are the participant's problem under the rules.
 
 ## Required content (rules §9)
 - [ ] Participant name + Registration ID

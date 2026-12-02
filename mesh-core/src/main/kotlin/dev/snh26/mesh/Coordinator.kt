@@ -1,6 +1,7 @@
 package dev.snh26.mesh
 
 import dev.snh26.mesh.job.MeshJob
+import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
@@ -83,7 +84,25 @@ sealed interface CoordinatorEvent {
     /** A phone with the right pairing code asks to join; the user compares [verifyCode] on both screens. */
     data class JoinRequested(val node: NodeId, val name: String, val verifyCode: String, override val at: Long) : CoordinatorEvent
     data class JoinDenied(val node: NodeId, override val at: Long) : CoordinatorEvent
+    /** A pipeline stage was pinned to a phone that died: it now runs on any capable phone so the pipeline keeps going. */
+    data class PinFallback(val kind: String, val pinTo: String, override val at: Long) : CoordinatorEvent
 }
+
+/**
+ * Reported for every finished stage of every item, on the mesh thread. Drives the live UI (task chart, tiles).
+ * For a plain one-stage job, [item] is the task index and [isFinal] is always true.
+ */
+class StageDone(
+    val jobId: String,
+    val item: Int,
+    val stage: Int,
+    val kind: String,
+    val phone: String,
+    val output: ByteArray,
+    val computeMs: Long,
+    val isFinal: Boolean,
+    val at: Long,
+)
 
 /**
  * Coordinator = capability registry + scheduler + failure detector + migration + aggregator.
@@ -110,8 +129,8 @@ class Coordinator(
     private val log: (String) -> Unit = {},
     private val local: LocalCompute? = null,
     private val localName: String = transport.localId.v,
-    /** Called on the mesh thread for every first result: (jobId, taskId, phone name, result bytes). Drives live UI. */
-    private val onTaskDone: (String, Int, String, ByteArray) -> Unit = { _, _, _, _ -> },
+    /** Called on the mesh thread for every finished stage of every item (first result only). Drives live UI. */
+    private val onTaskDone: (StageDone) -> Unit = {},
 ) {
     private class WorkerState(
         val id: NodeId,
@@ -128,6 +147,8 @@ class Coordinator(
         var peakGapMs = 0.0
         /** Learned compute time per task kind (moving average). Kinds differ wildly (hash tile vs ML on a photo). */
         val avgMs = mutableMapOf<String, Double>()
+        /** Kind of the task it finished most recently (the UI shows that kind's average). */
+        var lastKind: String? = null
     }
 
     /** Read-only view for the UI. */
@@ -148,11 +169,31 @@ class Coordinator(
     private val _events = mutableListOf<CoordinatorEvent>()
     val events: List<CoordinatorEvent> get() = _events
 
-    private var job: MeshJob? = null
-    private var done: CompletableDeferred<List<ByteArray>>? = null
+    /**
+     * The job being run: a pipeline of [stages] that items flow through. A plain job is a one-stage pipeline.
+     * Task id = item × stages + stage, so for a one-stage job the task id is simply the item index.
+     */
+    internal class RunningJob(val id: String, val stages: List<Stage>, val onItemDone: (Int, ByteArray) -> Unit) {
+        /** Input of every task not finished yet (dropped once it finishes: data minimisation). */
+        val inputs = mutableMapOf<Int, ByteArray>()
+        val done = mutableSetOf<Int>()
+        val finals = mutableMapOf<Int, ByteArray>()
+        var items = 0
+        var closed = false
+        val finished = CompletableDeferred<Unit>()
+        val pinFallbackReported = mutableSetOf<Int>()
+
+        fun taskId(item: Int, stage: Int) = item * stages.size + stage
+        fun itemOf(task: Int) = task / stages.size
+        fun stageOf(task: Int) = task % stages.size
+        fun stage(task: Int) = stages[stageOf(task)]
+        fun kindOf(task: Int) = stage(task).kind
+        val complete get() = closed && finals.size == items
+    }
+
+    private var job: RunningJob? = null
     private val pending = ArrayDeque<Int>()
     private val assignments = mutableMapOf<Int, MutableList<Assignment>>() // a task can have 2 copies in flight
-    private val results = mutableMapOf<Int, ByteArray>()
     private val deadAt = mutableMapOf<NodeId, Long>()
     private val recovering = mutableMapOf<NodeId, MutableSet<Int>>()
     private val completedBy = mutableMapOf<NodeId, Int>()
@@ -189,7 +230,7 @@ class Coordinator(
     fun snapshot(): List<WorkerInfo> = workers.values.map {
         WorkerInfo(
             it.id, it.name, it.status, it.inFlight.size, completedBy[it.id] ?: 0, it.caps, it.isLocal,
-            it.avgMs[kind()]?.toLong(),
+            it.lastKind?.let { k -> it.avgMs[k]?.toLong() },
         )
     }
     fun nameOf(node: NodeId): String = workers[node]?.name ?: node.v
@@ -222,29 +263,91 @@ class Coordinator(
         }
     }
 
-    private var lastKind = TaskKinds.HASH
-
     /** Hash benchmark: run the tiles across the mesh and combine them into one digest. */
     suspend fun runJob(job: TileJob): String = job.aggregate(run(job.toMeshJob()))
 
-    /** Runs every task of [job] on capable phones; returns results in task order. */
-    suspend fun run(job: MeshJob): List<ByteArray> {
-        check(this.job == null) { "one job at a time" }
-        this.job = job
-        lastKind = job.kind
-        pending.clear(); pending.addAll(job.inputs.indices)
-        assignments.clear(); results.clear(); completedBy.clear(); recovering.clear()
+    /** Runs every task of [job] on capable phones; returns results in task order. (A one-stage pipeline.) */
+    suspend fun run(job: MeshJob): List<ByteArray> = runPipeline(job.id, listOf(Stage(job.kind)), job.inputs)
+
+    /** Pushes every input through [stages] and returns the final outputs in input order. */
+    suspend fun runPipeline(id: String, stages: List<Stage>, inputs: List<ByteArray>): List<ByteArray> {
+        val j = begin(id, stages) { _, _ -> }
+        inputs.forEach { addItem(j, it) } // all first, then one dispatch: no premature backup copies
+        j.closed = true
+        if (j.complete) finish(j) else dispatch()
+        j.finished.await()
+        return (0 until j.items).map { j.finals.getValue(it) }
+    }
+
+    /**
+     * Opens a pipeline that accepts items over time (e.g. one per spoken sentence). [onItemDone] is called on the mesh
+     * thread as each item leaves the last stage. Call [PipelineStream.close] to finish, or [PipelineStream.abort] to stop.
+     */
+    fun openPipeline(id: String, stages: List<Stage>, onItemDone: (Int, ByteArray) -> Unit): PipelineStream =
+        PipelineStream(begin(id, stages, onItemDone))
+
+    inner class PipelineStream internal constructor(private val j: RunningJob) {
+        val id: String get() = j.id
+
+        /** Adds an item at stage 0; returns its item number. */
+        suspend fun push(input: ByteArray): Int {
+            check(!j.closed) { "stream closed" }
+            val item = addItem(j, input)
+            dispatch()
+            return item
+        }
+
+        /** No more items: suspends until every item already pushed has finished. */
+        suspend fun close() {
+            if (!j.closed) {
+                j.closed = true
+                if (j.complete && job === j) finish(j)
+            }
+            j.finished.await()
+        }
+
+        /** Stop now: queued items are dropped and copies in flight are cancelled. */
+        suspend fun abort() {
+            if (job !== j) return
+            assignments.keys.forEach { t -> assignments[t]?.forEach { a ->
+                if (workers[a.node]?.isLocal == false) send(a.node, Frame(TaskCancel(j.id, t)))
+            } }
+            pending.clear()
+            j.closed = true
+            log("MESH job_aborted job=${j.id} finished=${j.finals.size}/${j.items}")
+            finish(j)
+        }
+    }
+
+    private fun begin(id: String, stages: List<Stage>, onItemDone: (Int, ByteArray) -> Unit): RunningJob {
+        check(job == null) { "one job at a time" }
+        require(stages.isNotEmpty())
+        val j = RunningJob(id, stages, onItemDone)
+        job = j
+        pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear()
         workers.values.forEach { it.inFlight.clear() }
         local?.let { workers[transport.localId]?.caps = it.caps() } // e.g. internet may have come or gone
-        val d = CompletableDeferred<List<ByteArray>>()
-        done = d
-        log("MESH job_start job=${job.id} kind=${job.kind} tasks=${job.inputs.size} capable=${workers.values.count { canRun(it, job.kind) }}")
-        dispatch()
-        return try {
-            d.await()
-        } finally {
-            this.job = null
-        }
+        val capable = stages.joinToString(",") { st -> "${st.kind}:${workers.values.count { canRun(it, st.kind) }}" }
+        log("MESH job_start job=$id stages=${stages.size} capable=$capable")
+        return j
+    }
+
+    private fun addItem(j: RunningJob, input: ByteArray): Int {
+        val item = j.items++
+        val t = j.taskId(item, 0)
+        j.inputs[t] = input
+        pending.addLast(t)
+        return item
+    }
+
+    private suspend fun finish(j: RunningJob) {
+        val now = clock()
+        record(CoordinatorEvent.JobCompleted(j.id, now))
+        log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${nameOf(it.key)}:${it.value}" }}")
+        // Data minimisation: tell every worker to delete cached results of this job.
+        workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(JobDone(j.id))) }
+        job = null
+        j.finished.complete(Unit)
     }
 
     private suspend fun onEvent(e: TransportEvent) {
@@ -447,126 +550,162 @@ class Coordinator(
     private suspend fun onResult(from: NodeId, m: TaskResult, payload: ByteArray) {
         val j = job ?: return
         if (m.jobId != j.id) return
+        val t = m.taskId
+        if (j.itemOf(t) >= j.items) return
+        val kind = j.kindOf(t)
         val now = clock()
         val w = workers[from]
         if (w != null) {
-            w.inFlight -= m.taskId
+            w.inFlight -= t
             if (!w.isLocal) seen(w)
             if (m.computeMs > 0) {
-                val prev = w.avgMs[j.kind]
-                w.avgMs[j.kind] = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
+                val prev = w.avgMs[kind]
+                w.avgMs[kind] = if (prev == null) m.computeMs.toDouble() else prev + config.speedAlpha * (m.computeMs - prev)
+                w.lastKind = kind
             }
         }
-        assignments[m.taskId]?.removeAll { it.node == from }
-        if (m.taskId in results) {
-            // Idempotent by taskId: a retried, migrated or speculative copy may finish twice; keep the first answer.
-            record(CoordinatorEvent.DuplicateResult(m.taskId, from, now))
+        assignments[t]?.removeAll { it.node == from }
+        if (t in j.done) {
+            // Idempotent by task id: a retried, migrated or backup copy may finish twice; keep the first answer.
+            record(CoordinatorEvent.DuplicateResult(t, from, now))
             dispatch()
             return
         }
-        results[m.taskId] = payload
+        j.done += t
+        j.inputs.remove(t)
         completedBy[from] = (completedBy[from] ?: 0) + 1
-        onTaskDone(j.id, m.taskId, nameOf(from), payload)
         // Any other copy of this task is now wasted work: cancel it.
-        assignments.remove(m.taskId)?.forEach { other ->
-            workers[other.node]?.inFlight?.remove(m.taskId)
-            if (workers[other.node]?.isLocal == false) send(other.node, Frame(TaskCancel(j.id, m.taskId)))
+        assignments.remove(t)?.forEach { other ->
+            workers[other.node]?.inFlight?.remove(t)
+            if (workers[other.node]?.isLocal == false) send(other.node, Frame(TaskCancel(j.id, t)))
         }
-        pending.remove(m.taskId) // it may have been re-queued after a node was wrongly declared dead
+        pending.remove(t) // it may have been re-queued after a node was wrongly declared dead
 
         for ((node, tasks) in recovering.entries.toList()) {
-            if (tasks.remove(m.taskId) && tasks.isEmpty()) {
+            if (tasks.remove(t) && tasks.isEmpty()) {
                 recovering.remove(node)
                 record(CoordinatorEvent.RecoveryComplete(node, now))
                 bench("recovery_ms", now - deadAt.getValue(node), "node=$node")
             }
         }
 
-        if (results.size == j.inputs.size) {
-            record(CoordinatorEvent.JobCompleted(j.id, now))
-            log("MESH job_done job=${j.id} by=${completedBy.entries.joinToString(",") { "${nameOf(it.key)}:${it.value}" }}")
-            // Data minimisation: tell every worker to delete cached results of this job.
-            workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(JobDone(j.id))) }
-            done?.complete(j.inputs.indices.map { results.getValue(it) })
+        val item = j.itemOf(t)
+        val stage = j.stageOf(t)
+        val isFinal = stage == j.stages.lastIndex
+        onTaskDone(StageDone(j.id, item, stage, kind, nameOf(from), payload, m.computeMs, isFinal, now))
+        if (isFinal) {
+            j.finals[item] = payload
+            j.onItemDone(item, payload)
         } else {
-            dispatch()
+            // The output of this stage is the input of the next. It goes to the FRONT of the queue: finishing items
+            // already in flight keeps latency low and lets later items fill the earlier stages behind them.
+            val next = j.taskId(item, stage + 1)
+            j.inputs[next] = payload
+            pending.addFirst(next)
         }
+        if (j.complete) finish(j) else dispatch()
     }
 
-    private fun kind() = job?.kind ?: lastKind
-
-    /** Median task time (this kind) across phones we've measured; a reasonable guess for a phone not measured yet. */
-    private fun fallbackMs(): Double {
-        val known = workers.values.mapNotNull { it.avgMs[kind()] }.sorted()
+    /** Median task time for [kind] across phones we've measured; a reasonable guess for a phone not measured yet. */
+    private fun fallbackMs(kind: String): Double {
+        val known = workers.values.mapNotNull { it.avgMs[kind] }.sorted()
         return if (known.isEmpty()) 1_000.0 else known[known.size / 2]
     }
 
-    private fun estimateMs(w: WorkerState) = w.avgMs[kind()] ?: fallbackMs()
+    private fun estimateMs(w: WorkerState, kind: String) = w.avgMs[kind] ?: fallbackMs(kind)
 
     /** Capability negotiation: a phone only gets tasks of kinds it currently advertises. */
     private fun canRun(w: WorkerState, kind: String) = w.status == NodeStatus.ALIVE && kind in w.caps.kinds
 
-    private fun canTakeWork(w: WorkerState) = canRun(w, kind()) && w.inFlight.size < config.maxInFlightPerWorker
-
-    /** Earliest-estimated-finish scheduling, then tail re-execution once the queue is empty. */
-    private var warnedNoCapable = false
-
-    private suspend fun dispatch() {
-        val j = job ?: return
-        if (pending.isNotEmpty() && workers.values.none { canRun(it, j.kind) }) {
-            if (!warnedNoCapable) {
-                warnedNoCapable = true
-                record(CoordinatorEvent.NoCapablePhone(j.kind, clock()))
-                log("MESH no_capable_phone kind=${j.kind}")
-            }
-            return
+    /**
+     * Phones allowed to run task [t]: capable ones, narrowed to the pinned phone if the stage is pinned. A pinned phone
+     * that is only SUSPECT is waited for; one that is DEAD (or gone) is replaced by any capable phone.
+     */
+    private fun candidatesFor(j: RunningJob, t: Int): List<WorkerState> {
+        val st = j.stage(t)
+        val capable = workers.values.filter { canRun(it, st.kind) }
+        val pin = st.pinTo ?: return capable
+        val pinned = workers.values.lastOrNull { it.name == pin || it.id.v == pin }
+        if (pinned != null && pinned.status != NodeStatus.DEAD) return if (canRun(pinned, st.kind)) listOf(pinned) else emptyList()
+        if (j.pinFallbackReported.add(j.stageOf(t))) {
+            record(CoordinatorEvent.PinFallback(st.kind, pin, clock()))
+            log("MESH pin_fallback kind=${st.kind} pin=$pin")
         }
-        warnedNoCapable = false
-        while (pending.isNotEmpty()) {
-            val w = workers.values.filter(::canTakeWork).minByOrNull { (it.inFlight.size + 1) * estimateMs(it) } ?: break
-            assign(w, j, pending.removeFirst(), speculative = false)
-        }
-        if (pending.isEmpty() && config.speculation) speculate(j)
+        return capable
     }
 
-    private suspend fun speculate(j: MeshJob) {
+    private val warnedNoCapable = mutableSetOf<String>()
+
+    /** Earliest-estimated-finish scheduling per task (each task needs its stage's ability), then tail re-execution. */
+    private suspend fun dispatch() {
+        val j = job ?: return
+        for (t in pending.toList()) {
+            val kind = j.kindOf(t)
+            val candidates = candidatesFor(j, t)
+            if (candidates.isEmpty()) {
+                if (warnedNoCapable.add(kind) && j.stage(t).pinTo == null) {
+                    record(CoordinatorEvent.NoCapablePhone(kind, clock()))
+                    log("MESH no_capable_phone kind=$kind")
+                }
+                continue
+            }
+            warnedNoCapable.remove(kind)
+            val w = candidates.filter { it.inFlight.size < config.maxInFlightPerWorker }
+                .minByOrNull { (it.inFlight.size + 1) * estimateMs(it, kind) } ?: continue
+            pending.remove(t)
+            assign(w, j, t, speculative = false)
+        }
+        if (config.speculation) speculate(j)
+    }
+
+    /**
+     * An idle phone (nothing it can run is waiting) takes a COPY of the in-flight task expected to finish last, or one
+     * held by a SUSPECT phone. Never for pinned or side-effect stages (no audio recorded or played twice).
+     */
+    private suspend fun speculate(j: RunningJob) {
         val now = clock()
         while (true) {
-            val idle = workers.values.filter { canRun(it, j.kind) && it.inFlight.isEmpty() }
-                .minByOrNull(::estimateMs) ?: return
-            // Candidates: tasks with exactly one copy in flight, held by someone else.
-            val best = assignments.entries
-                .filter { (id, copies) -> id !in results && copies.size == 1 && copies[0].node != idle.id }
-                .map { (id, copies) ->
+            val idle = workers.values.filter { w ->
+                w.status == NodeStatus.ALIVE && w.inFlight.isEmpty() && pending.none { canRun(w, j.kindOf(it)) }
+            }
+            var best: Triple<Int, WorkerState, WorkerState>? = null
+            var bestGain = 0.0
+            for (copyOn in idle) {
+                for ((t, copies) in assignments) {
+                    val st = j.stage(t)
+                    if (t in j.done || copies.size != 1 || copies[0].node == copyOn.id) continue
+                    if (!st.idempotent || st.pinTo != null || !canRun(copyOn, st.kind)) continue
                     val holder = workers.getValue(copies[0].node)
                     // Time until the holder is expected to finish it. A SUSPECT holder may never finish.
                     val remaining = if (holder.status != NodeStatus.ALIVE) Double.MAX_VALUE
-                    else holder.inFlight.size * estimateMs(holder) - (now - copies[0].sentAt)
-                    Triple(id, holder, remaining)
+                    else holder.inFlight.size * estimateMs(holder, st.kind) - (now - copies[0].sentAt)
+                    // Only worth it if the idle phone would likely finish first.
+                    val gain = remaining - estimateMs(copyOn, st.kind)
+                    if (gain > bestGain) { bestGain = gain; best = Triple(t, holder, copyOn) }
                 }
-                .maxByOrNull { it.third } ?: return
-            // Only worth it if the idle phone would likely finish first.
-            if (best.third <= estimateMs(idle)) return
-            record(CoordinatorEvent.TaskSpeculated(best.first, idle.id, best.second.id, now))
-            assign(idle, j, best.first, speculative = true)
+            }
+            val (t, holder, copyOn) = best ?: return
+            record(CoordinatorEvent.TaskSpeculated(t, copyOn.id, holder.id, now))
+            assign(copyOn, j, t, speculative = true)
         }
     }
 
-    private suspend fun assign(w: WorkerState, j: MeshJob, taskId: Int, speculative: Boolean) {
+    private suspend fun assign(w: WorkerState, j: RunningJob, taskId: Int, speculative: Boolean) {
         assignments.getOrPut(taskId) { mutableListOf() } += Assignment(w.id, clock(), 1, speculative)
         w.inFlight += taskId
         if (w.isLocal) runLocally(j, taskId) else sendAssign(w.id, j, taskId, 1)
     }
 
     /** The coordinator's own compute slot: same rules as a worker (one task at a time, skip if already done). */
-    private fun runLocally(j: MeshJob, taskId: Int) {
+    private fun runLocally(j: RunningJob, taskId: Int) {
         val compute = local ?: return
-        val executor = compute.executors[j.kind] ?: return
+        val executor = compute.executors[j.kindOf(taskId)] ?: return
         scope.launch {
             val out = localSlot.withLock {
-                if (job?.id != j.id || taskId in results) return@withLock null
+                val input = j.inputs[taskId]
+                if (job !== j || taskId in j.done || input == null) return@withLock null
                 val t0 = clock()
-                executor.execute(j.inputs[taskId]) to (clock() - t0)
+                executor.execute(input) to (clock() - t0)
             }
             if (out == null) {
                 workers[transport.localId]?.inFlight?.remove(taskId)
@@ -620,7 +759,8 @@ class Coordinator(
                 val holder = workers[a.node] ?: continue
                 if (holder.isLocal || holder.status != NodeStatus.ALIVE) continue
                 // Adaptive timeout: a slow phone legitimately takes longer, a fast one shouldn't wait 5 s for a lost message.
-                val timeout = maxOf(config.minTaskTimeoutMs.toDouble(), config.timeoutFactor * estimateMs(holder) * maxOf(1, holder.inFlight.size))
+                val est = estimateMs(holder, j.kindOf(taskId))
+                val timeout = maxOf(config.minTaskTimeoutMs.toDouble(), config.timeoutFactor * est * maxOf(1, holder.inFlight.size))
                 if (now - a.sentAt >= timeout) {
                     a.attempt++
                     a.sentAt = now
@@ -629,7 +769,7 @@ class Coordinator(
                 }
             }
         }
-        if (pending.isEmpty() && config.speculation) speculate(j) // a phone may just have become SUSPECT
+        if (config.speculation) speculate(j) // a phone may just have become SUSPECT
     }
 
     /** Migration: a dead node's unfinished tasks go back to the FRONT of the queue, unless another copy is still running. */
@@ -639,25 +779,28 @@ class Coordinator(
         val now = clock()
         w.status = NodeStatus.DEAD
         deadAt[id] = now
+        val j = job
         val orphaned = w.inFlight.toList()
         w.inFlight.clear()
         val requeue = orphaned.filter { taskId ->
             val copies = assignments[taskId]
             copies?.removeAll { it.node == id }
-            copies.isNullOrEmpty() && taskId !in results
+            copies.isNullOrEmpty() && j != null && taskId !in j.done
         }
         requeue.forEach { assignments.remove(it) }
         requeue.asReversed().forEach { pending.addFirst(it) }
-        val unfinished = orphaned.filter { it !in results }
-        if (unfinished.isNotEmpty() && job != null) recovering[id] = unfinished.toMutableSet()
+        val unfinished = orphaned.filter { j != null && it !in j.done }
+        if (unfinished.isNotEmpty() && j != null) recovering[id] = unfinished.toMutableSet()
         record(CoordinatorEvent.NodeDead(id, now, orphaned.size, reason))
         log("MESH node_dead node=$id reason=$reason reassigned=${orphaned.size}")
         bench("detect_since_last_seen_ms", now - w.lastSeen, "node=$id")
         dispatch()
     }
 
-    private suspend fun sendAssign(node: NodeId, j: MeshJob, taskId: Int, attempt: Int) =
-        send(node, Frame(TaskAssign(j.id, taskId, attempt, j.kind), j.inputs[taskId]))
+    private suspend fun sendAssign(node: NodeId, j: RunningJob, taskId: Int, attempt: Int) {
+        val input = j.inputs[taskId] ?: return
+        send(node, Frame(TaskAssign(j.id, taskId, attempt, j.kindOf(taskId)), input))
+    }
 
     private suspend fun send(node: NodeId, frame: Frame) {
         val l = links[node]?.link ?: return // never send anything unencrypted after the handshake

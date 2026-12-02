@@ -69,7 +69,13 @@ class Worker(
     private var heartbeats: Job? = null
     /** Bumped whenever the session with the coordinator ends: a task finishing later must not touch the new session. */
     private var session = 0
-    private val results = mutableMapOf<Pair<String, Int>, ByteArray>()
+    /**
+     * Results kept so a lost one can be resent without recomputing. Cleared on JobDone; also capped, because a
+     * long-running pipeline stream (e.g. the live interpreter) never sends JobDone until it is closed.
+     */
+    private val results = object : LinkedHashMap<Pair<String, Int>, ByteArray>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Int>, ByteArray>?) = size > MAX_CACHED_RESULTS
+    }
     private val running = mutableMapOf<Pair<String, Int>, Job>()
     private val cancelled = mutableSetOf<Pair<String, Int>>()
     private val slot = Mutex() // one compute slot per phone: an honest baseline for speed-up numbers
@@ -236,6 +242,7 @@ class Worker(
             is Ping -> return send(from, Pong(msg.seq))
             is TaskCancel -> {
                 cancelled += msg.jobId to msg.taskId
+                if (cancelled.size > 4 * MAX_CACHED_RESULTS) cancelled.remove(cancelled.first())
                 return
             }
             is TaskAssign -> msg
@@ -270,6 +277,10 @@ class Worker(
             tasksExecuted++
             send(from, TaskResult(m.jobId, m.taskId, computeMs = out.second), out.first)
         }
+    }
+
+    private companion object {
+        const val MAX_CACHED_RESULTS = 64
     }
 
     private suspend fun send(to: NodeId, msg: MeshMessage, payload: ByteArray = ByteArray(0)) {

@@ -4,6 +4,20 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-010 — Every job is a pipeline; stages need different abilities, can be pinned, and overlap
+**Date:** 2 Dec 2026
+**Decision:** The Coordinator now runs pipelines: items flow through a list of `Stage(kind, pinTo, idempotent)`, and the
+output of stage n is the input of stage n+1. Task id = item × stages + stage, so a plain job is simply a one-stage
+pipeline and every existing use case and test is unchanged (benchmarks identical: 5006 ms, 8230 ms). Next-stage tasks go
+to the front of the queue, so items finish early while later items fill earlier stages (pipeline parallelism). Streams
+(`openPipeline`/`push`/`close`/`abort`) accept items over time for live input. A pinned stage runs only on its phone, waits
+while that phone is SUSPECT, and falls back to any capable phone if it dies (`PinFallback` event). Pinned and
+non-idempotent stages never get backup copies, so audio is never recorded or played twice. Workers cap their result cache
+at 64, since a stream sends no JobDone until it closes.
+**Why:** The PS's own example is phones contributing different abilities (camera, mic, network) to one app. Data
+splitting alone never showed that. Pipelines also unlock the live interpreter (feature #2).
+**Trade-off:** One job at a time still: while a stream is open (e.g. the interpreter), other use cases wait.
+
 ## D-009 — Simulator mode inside the app, always labelled; log-scaled fractal colours
 **Date:** 1 Dec 2026
 **Decision:**

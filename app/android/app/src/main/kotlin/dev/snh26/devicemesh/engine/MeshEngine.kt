@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.snh26.mesh.Coordinator
 import dev.snh26.mesh.CoordinatorEvent
+import dev.snh26.mesh.StageDone
 import dev.snh26.mesh.LocalCompute
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
@@ -80,7 +81,6 @@ object MeshEngine {
     @Volatile var jobSink: ((Map<String, Any?>) -> Unit)? = null
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var fractalTiles: List<FractalTile> = emptyList()
-    private var currentKind: String? = null
     @Volatile private var busy: String? = null
     private val logLines = ArrayDeque<String>()
 
@@ -324,7 +324,6 @@ object MeshEngine {
     /** Runs [job] across the mesh with start/done/error events; [onDone] turns raw results into a summary. */
     private fun runUseCase(label: String, job: MeshJob, meta: Map<String, Any?>, onDone: (List<ByteArray>, Long) -> Unit) =
         action(label) {
-            currentKind = job.kind
             note("job", "Started ${kindLabel(job.kind)}: ${job.inputs.size} tasks")
             emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size) + meta)
             val t0 = clock()
@@ -377,13 +376,20 @@ object MeshEngine {
     }
 
     /** Coordinator callback (mesh thread) for each finished task: decode by kind and stream it to Flutter. */
-    private fun onTaskDone(jobId: String, taskId: Int, phone: String, result: ByteArray) {
-        val base = mapOf("type" to "task", "jobId" to jobId, "taskId" to taskId, "phone" to phone)
-        val extra: Map<String, Any?> = when (currentKind) {
-            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(taskId)?.let { t ->
-                mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to result)
+    /**
+     * Coordinator callback (mesh thread) for every finished stage of every item. One-stage jobs (fractal, gateway, photos)
+     * keep their old "task" events; pipeline stages also carry stage/kind/compute time for the live task chart.
+     */
+    private fun onTaskDone(d: StageDone) {
+        val base = mapOf(
+            "type" to "task", "jobId" to d.jobId, "taskId" to d.item, "phone" to d.phone,
+            "stage" to d.stage, "kind" to d.kind, "computeMs" to d.computeMs, "final" to d.isFinal,
+        )
+        val extra: Map<String, Any?> = when (d.kind) {
+            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(d.item)?.let { t ->
+                mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to d.output)
             } ?: emptyMap()
-            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to result.decodeToString())
+            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to d.output.decodeToString())
             else -> emptyMap()
         }
         emit(base + extra)
@@ -466,6 +472,7 @@ object MeshEngine {
         is CoordinatorEvent.Rejected -> "error" to "Rejected a message from ${c.nameOf(e.peer)}: ${e.reason}"
         is CoordinatorEvent.JobCompleted -> null // the use case adds its own "finished in" line
         is CoordinatorEvent.NoCapablePhone -> "warn" to "Waiting: no phone can run ${kindLabel(e.kind)} right now"
+        is CoordinatorEvent.PinFallback -> "warn" to "${e.pinTo} is gone: its ${kindLabel(e.kind)} stage moved to another phone"
     }
 
     const val TILES = 24
