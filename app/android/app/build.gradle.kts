@@ -55,4 +55,9 @@ dependencies {
     implementation(libs.mlkit.translate)
     implementation(libs.vosk.android)
     implementation(libs.jna) { artifact { type = "aar" } } // Android build of JNA (native libs), needed by Vosk
+    // Sensing mesh (feature #6): remote camera. ProcessLifecycleOwner lets the engine use the camera while the app is open.
+    implementation(libs.camerax.core)
+    implementation(libs.camerax.camera2)
+    implementation(libs.camerax.lifecycle)
+    implementation(libs.androidx.lifecycle.process)
 }

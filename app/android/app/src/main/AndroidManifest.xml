@@ -30,6 +30,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Live interpreter (feature #2): the mic phone records one sentence at a time, only while the app is open. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Sensing mesh (feature #6): remote camera / synced capture, only while the app is open. Not required to install. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:label="DeviceMesh"

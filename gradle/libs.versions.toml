@@ -14,6 +14,8 @@ mlkitTranslate = "17.0.3"
 vosk = "0.3.75"
 # vosk-android 0.3.75 is built against JNA 5.18.1 (its POM); newer 5.19.1 exists but stay on the tested pairing.
 jna = "5.18.1"
+camerax = "1.7.0"
+lifecycleProcess = "2.11.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -33,6 +35,10 @@ mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version
 mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
 vosk-android = { module = "com.alphacephei:vosk-android", version.ref = "vosk" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+camerax-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+camerax-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+camerax-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycleProcess" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

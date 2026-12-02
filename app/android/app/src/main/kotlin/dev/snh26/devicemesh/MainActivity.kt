@@ -100,6 +100,11 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "downloadTranslation" -> { MeshEngine.downloadTranslation(); result.success(null) }
+                "roomSnapshot" -> { MeshEngine.roomSnapshot(call.argument<Int>("durationMs")!!.toLong()); result.success(null) }
+                "capturePhotos" -> {
+                    MeshEngine.capturePhotos(call.argument("phone"), call.argument<Int>("leadMs")!!.toLong())
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }

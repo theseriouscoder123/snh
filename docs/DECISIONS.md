@@ -4,6 +4,27 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-012 — Sensing mesh: "survey" jobs (every phone answers for itself), synced capture by half-RTT offsets
+**Date:** 2 Dec 2026
+**Decision:** Feature #6 adds `Coordinator.survey(id, kind, inputFor)`: one task per capable phone, each pinned to that
+phone. If the phone leaves, its answer is reported missing and never redone elsewhere, because another phone's reading or
+photo would be wrong. Survey tasks never get backup copies. On top of it:
+- *Room snapshot:* every phone samples mic level (dBFS, uncalibrated, so it compares places rather than measuring loudness),
+  light (lux), shaking (std dev of acceleration) and battery for 2 s. A summary names the loudest, darkest, moving and
+  low-battery phones.
+- *Remote camera:* a CameraX photo on a chosen phone, scaled to ≤1024 px, with the camera closed right after.
+- *Synced capture:* the coordinator pings each camera phone (best of 3), then tells each one to shoot `lead − RTT/2` after
+  its command arrives (lead 3 s, enough to open a camera). Each phone reports `lateMs`, i.e. how much longer than the
+  lead its camera took to open.
+- *Privacy:* a phone adds a timeline notice every time the mesh uses its mic or camera; noise keeps only the level.
+**Why:** The PS example is phones contributing different hardware (camera, mic, sensors) to one app; a survey is the
+missing shape next to "split work" and "pipeline". Half-RTT offsets are the simplest clock sync that needs no
+shared clock and works over the existing ping.
+**Trade-offs:** The real spread between photos can't be measured from inside the mesh (no shared clock). The simulator
+measures it exactly in virtual time (9 ms with offsets vs 296 ms without, env=fake). On phones it needs an outside
+reference, e.g. all cameras photographing a millisecond timer. Offsets assume symmetric links. In simulator mode the
+simulated phones share one mic and one camera and take turns, so they report late shots; that's a simulator artefact.
+
 ## D-011 — Live interpreter: Vosk + ML Kit Translation + Android TTS, models bundled, synthetic self-test
 **Date:** 2 Dec 2026
 **Decision:** Feature #2 is a 4-stage pipeline (D-010): listen (pinned mic phone) → speech-to-text (Vosk) → translate

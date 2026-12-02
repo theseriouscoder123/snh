@@ -32,6 +32,7 @@ fun nearbyRuntimePermissions(): List<String> = buildList {
 fun optionalPermissions(): List<String> = buildList {
     if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     add(Manifest.permission.RECORD_AUDIO)
+    add(Manifest.permission.CAMERA) // sensing mesh: remote camera
 }
 
 fun missing(ctx: Context, perms: List<String>) =

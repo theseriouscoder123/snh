@@ -92,6 +92,7 @@ class TimelineList extends StatelessWidget {
         'error' => Icons.error_outline,
         'done' => Icons.check_circle_outline,
         'job' => Icons.play_circle_outline,
+        'privacy' => Icons.privacy_tip_outlined,
         _ => Icons.info_outline,
       };
 
@@ -101,6 +102,7 @@ class TimelineList extends StatelessWidget {
         'error' => scheme.error,
         'done' => Colors.teal,
         'job' => scheme.primary,
+        'privacy' => Colors.deepPurple,
         _ => scheme.outline,
       };
 }

@@ -102,4 +102,30 @@ void main() {
     final listen = JobEvent.fromMap({'type': 'utterance', 'jobId': 'j', 'stage': 0, 'audioMs': 1800}) as UtteranceStage;
     expect(listen.stageMs, 1800, reason: 'the listen stage reports the audio length');
   });
+
+  test('parses sensing results: readings with missing sensors, and photos', () {
+    final snap = JobEvent.fromMap({
+      'type': 'sensing', 'jobId': 'snapshot-1', 'mode': 'snapshot', 'ms': 2400,
+      'summary': ['No phone is moving'],
+      'phones': [
+        {'phone': 'A31', 'missing': false, 'noiseDbfs': -41.5, 'lux': 120, 'motion': 0.01, 'battery': 64, 'charging': false},
+        {'phone': 'M04', 'missing': true},
+      ],
+    }) as SensingResult;
+    expect(snap.mode, 'snapshot');
+    expect(snap.readings.first.lux, 120.0, reason: 'ints from the platform channel become doubles');
+    expect(snap.readings.first.noiseDbfs, -41.5);
+    expect(snap.readings.last.missing, isTrue);
+    expect(snap.readings.last.lux, isNull);
+    final photos = JobEvent.fromMap({
+      'type': 'sensing', 'jobId': 'capture-1', 'mode': 'synced', 'ms': 3900,
+      'photos': [
+        {'phone': 'Pixel', 'path': '/cache/a.jpg', 'width': 768, 'height': 1024, 'openMs': 640, 'lateMs': 0, 'rttMs': 120, 'delayMs': 2940},
+        {'phone': 'M04', 'missing': false, 'error': 'camera busy'},
+      ],
+    }) as SensingResult;
+    expect(photos.photos.first.delayMs, 2940);
+    expect(photos.photos.last.error, 'camera busy');
+    expect(photos.photos.last.path, isNull);
+  });
 }

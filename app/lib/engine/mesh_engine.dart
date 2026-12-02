@@ -93,6 +93,13 @@ class MeshEngine {
   Future<void> interpreterSelfTest({required String direction, required List<String?> pins}) =>
       _methods.invokeMethod('interpreterSelfTest', {'direction': direction, 'pins': pins});
 
+  /// Sensing mesh: every phone reads its noise level, light, motion and battery for [durationMs].
+  Future<void> roomSnapshot({int durationMs = 2000}) => _methods.invokeMethod('roomSnapshot', {'durationMs': durationMs});
+
+  /// A photo from [phone]'s camera, or (phone == null) from every camera phone at the same moment, [leadMs] from now.
+  Future<void> capturePhotos({String? phone, required int leadMs}) =>
+      _methods.invokeMethod('capturePhotos', {'phone': phone, 'leadMs': leadMs});
+
   /// Downloads this phone's offline translation models (Hindi + English, ~30 MB each).
   Future<void> downloadTranslation() => _methods.invokeMethod('downloadTranslation');
 }

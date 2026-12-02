@@ -17,6 +17,7 @@ import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.Worker
 import dev.snh26.mesh.LiveInterpreter
 import dev.snh26.mesh.job.Interpreter
+import dev.snh26.mesh.job.Sensing
 import dev.snh26.mesh.job.FractalTile
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.GatewayRequest
@@ -459,6 +460,56 @@ object MeshEngine {
         ))
     }
 
+    // ---------------- Use case: sensing mesh + remote camera (feature #6) ----------------
+
+    /** Shown on THIS phone whenever the mesh uses its mic or camera (privacy: never silent). */
+    fun privacyNote(what: String) = note("privacy", "The mesh used this phone's $what")
+
+    /** Every phone reads its noise level, light, motion and battery at the same time. */
+    fun roomSnapshot(durationMs: Long) = action("Room snapshot") {
+        val id = "snapshot-${clock()}"
+        val t0 = clock()
+        val raw = survey(id, Sensing.SENSE) { Sensing.encodeSense(Sensing.SenseRequest(durationMs)) }
+        val readings = raw.mapValues { (_, b) -> b?.let(Sensing::decodeReading) }
+        bench("snapshot_ms", clock() - t0, "phones=${readings.size} answered=${readings.values.count { it != null }} duration_ms=$durationMs")
+        emit(mapOf(
+            "type" to "sensing", "jobId" to id, "mode" to "snapshot", "ms" to (clock() - t0),
+            "summary" to Sensing.summary(readings),
+            "phones" to readings.map { (phone, r) ->
+                mapOf("phone" to phone, "missing" to (r == null), "noiseDbfs" to r?.noiseDbfs, "lux" to r?.lux,
+                    "motion" to r?.motion, "battery" to r?.batteryPct, "charging" to r?.charging, "error" to r?.error)
+            },
+        ))
+    }
+
+    /**
+     * Photos from other phones' cameras. [phone] = one phone (remote camera), or null = every camera phone at the same
+     * moment (synced capture): each is told to wait [leadMs] minus half its measured round trip, so the shots line up.
+     * The true spread can't be measured from here (no shared clock); each phone reports how late its camera was.
+     */
+    fun capturePhotos(phone: String?, leadMs: Long) = action(if (phone == null) "Synced capture" else "Remote camera") {
+        val id = "capture-${clock()}"
+        val t0 = clock()
+        val cameraPhones = snapshot().filter { it.status == NodeStatus.ALIVE && Sensing.CAMERA in it.caps.kinds }
+            .filter { phone == null || it.name == phone }
+        // Round trip to each phone: best of 3 pings (the coordinator's own camera needs no message: 0).
+        val rtts = cameraPhones.associate { w -> w.name to if (w.isLocal) 0L else (1..3).mapNotNull { ping(w.id, timeoutMs = 2_000) }.minOrNull() }
+        val delays = Sensing.syncDelays(rtts, leadMs)
+        val raw = survey(id, Sensing.CAMERA) { name -> delays[name]?.let { Sensing.encodeCapture(Sensing.CaptureRequest(it)) } }
+        val dir = java.io.File(app.cacheDir, "sensing").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+        val photos = raw.map { (name, b) ->
+            val (info, jpeg) = b?.let(Sensing::decodePhoto) ?: (null to null)
+            val path = jpeg?.takeIf { it.isNotEmpty() }?.let { java.io.File(dir, "$id-${name.filter(Char::isLetterOrDigit)}.jpg").apply { writeBytes(it) }.path }
+            if (info != null && info.error == null) {
+                bench("capture_late_ms", info.lateMs, "peer=$name open_ms=${info.openMs} delay_ms=${delays[name]} rtt_ms=${rtts[name]} kb=${(jpeg?.size ?: 0) / 1024} synced=${phone == null}")
+            }
+            mapOf("phone" to name, "missing" to (b == null), "path" to path, "width" to info?.width, "height" to info?.height,
+                "openMs" to info?.openMs, "lateMs" to info?.lateMs, "rttMs" to rtts[name], "delayMs" to delays[name], "error" to info?.error)
+        }
+        emit(mapOf("type" to "sensing", "jobId" to id, "mode" to if (phone == null) "synced" else "remote",
+            "ms" to (clock() - t0), "photos" to photos))
+    }
+
     fun photoJob(paths: List<String>) {
         if (busy != null || coordinator == null) return
         scope.launch {
@@ -480,6 +531,7 @@ object MeshEngine {
      */
     private fun onTaskDone(d: StageDone) {
         if (isInterpreterKind(d.kind)) return onInterpreterStage(d)
+        if (d.kind == Sensing.SENSE || d.kind == Sensing.CAMERA) return // results arrive as one "sensing" event
         val base = mapOf(
             "type" to "task", "jobId" to d.jobId, "taskId" to d.item, "phone" to d.phone,
             "stage" to d.stage, "kind" to d.kind, "computeMs" to d.computeMs, "final" to d.isFinal,

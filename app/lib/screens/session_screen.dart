@@ -9,6 +9,7 @@ import 'diagnostics_screen.dart';
 import 'fractal_screen.dart';
 import 'gateway_screen.dart';
 import 'interpreter_screen.dart';
+import 'sensing_screen.dart';
 import 'photo_screen.dart';
 
 /// A running session: the coordinator sees the live mesh, picks a use case and watches the timeline;
@@ -115,6 +116,14 @@ class SessionScreen extends StatelessWidget {
         warn: !interpreterReady,
         enabled: idle,
         open: () => InterpreterScreen(engine: engine, simulated: state.simulated),
+      ),
+      _UseCase(
+        icon: Icons.sensors,
+        title: 'Sensing mesh',
+        subtitle: 'Noise, light and motion from every phone at once; remote and synced cameras',
+        hint: '${[for (final w in alive) if (w.kinds.contains('camera')) w].length} cameras available',
+        enabled: idle,
+        open: () => SensingScreen(engine: engine, simulated: state.simulated),
       ),
       const SizedBox(height: 16),
       Row(children: [

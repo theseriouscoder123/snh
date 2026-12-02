@@ -35,6 +35,8 @@ sealed class JobEvent {
         return JobFailed(jobId, m['message'] as String? ?? 'unknown error');
       case 'utterance':
         return UtteranceStage.fromMap(jobId, m);
+      case 'sensing':
+        return SensingResult.fromMap(jobId, m);
     }
     return null;
   }
@@ -122,6 +124,73 @@ class UtteranceStage extends JobEvent {
       error: m['error'] as String?,
       synthetic: m['synthetic'] as bool? ?? false,
       empty: m['empty'] as bool? ?? false,
+    );
+  }
+}
+
+/// One phone's room-snapshot reading (feature #6). Null fields: no such sensor/permission on that phone.
+class PhoneReading {
+  const PhoneReading(this.phone,
+      {this.missing = false, this.noiseDbfs, this.lux, this.motion, this.battery, this.charging, this.error});
+  final String phone;
+  final bool missing; // the phone left before answering
+  final double? noiseDbfs, lux, motion;
+  final int? battery;
+  final bool? charging;
+  final String? error;
+}
+
+/// One photo from a phone's camera (remote camera / synced capture).
+class PhotoShot {
+  const PhotoShot(this.phone,
+      {this.missing = false, this.path, this.width, this.height, this.openMs, this.lateMs, this.rttMs, this.delayMs, this.error});
+  final String phone;
+  final bool missing;
+  final String? path; // JPEG on this phone
+  final int? width, height, openMs, lateMs, rttMs, delayMs;
+  final String? error;
+}
+
+/// Feature #6 results. [mode]: 'snapshot' (readings), 'remote' (one photo) or 'synced' (every camera at once).
+class SensingResult extends JobEvent {
+  const SensingResult(super.jobId, this.mode, this.ms, {this.summary = const [], this.readings = const [], this.photos = const []});
+  final String mode;
+  final int ms;
+  final List<String> summary;
+  final List<PhoneReading> readings;
+  final List<PhotoShot> photos;
+
+  factory SensingResult.fromMap(String jobId, Map<Object?, Object?> m) {
+    double? d(Map p, String k) => (p[k] as num?)?.toDouble();
+    return SensingResult(
+      jobId,
+      m['mode'] as String? ?? 'snapshot',
+      m['ms'] as int? ?? 0,
+      summary: [for (final s in (m['summary'] as List?) ?? const []) s as String],
+      readings: [
+        for (final p in ((m['phones'] as List?) ?? const []).cast<Map>())
+          PhoneReading(p['phone'] as String,
+              missing: p['missing'] as bool? ?? false,
+              noiseDbfs: d(p, 'noiseDbfs'),
+              lux: d(p, 'lux'),
+              motion: d(p, 'motion'),
+              battery: p['battery'] as int?,
+              charging: p['charging'] as bool?,
+              error: p['error'] as String?),
+      ],
+      photos: [
+        for (final p in ((m['photos'] as List?) ?? const []).cast<Map>())
+          PhotoShot(p['phone'] as String,
+              missing: p['missing'] as bool? ?? false,
+              path: p['path'] as String?,
+              width: p['width'] as int?,
+              height: p['height'] as int?,
+              openMs: p['openMs'] as int?,
+              lateMs: p['lateMs'] as int?,
+              rttMs: p['rttMs'] as int?,
+              delayMs: p['delayMs'] as int?,
+              error: p['error'] as String?),
+      ],
     );
   }
 }
@@ -266,7 +335,8 @@ class JobHistory extends ChangeNotifier {
         _find(e.jobId)?.error = e.message;
       case TaskDone():
       case UtteranceStage():
-        return; // too frequent to matter here
+      case SensingResult():
+        return; // too frequent / shown on their own screens
     }
     notifyListeners();
   }

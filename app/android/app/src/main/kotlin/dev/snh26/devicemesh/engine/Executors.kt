@@ -17,6 +17,7 @@ import dev.snh26.mesh.job.Mandelbrot
 import dev.snh26.mesh.job.PhotoAnalysis
 import dev.snh26.mesh.job.PhotoLabel
 import dev.snh26.mesh.job.PhotoResult
+import dev.snh26.mesh.job.Sensing
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,9 @@ class Executors(private val ctx: Context, rounds: Int) {
     val speech = Speech(ctx, MeshEngine::log).also { it.init() }
     private val clock = { System.nanoTime() / 1_000_000 }
 
+    /** Sensing mesh (feature #6): sensors + camera. Tells this phone's user whenever the mesh uses its mic/camera. */
+    val sensors = Sensors(ctx, MeshEngine::log, MeshEngine::privacyNote)
+
     val byKind: Map<String, TaskExecutor> = buildMap {
         put(TaskKinds.HASH, TaskExecutor { withContext(Dispatchers.Default) { hash.execute(it) } })
         put(TaskKinds.MANDELBROT, TaskExecutor { withContext(Dispatchers.Default) { Mandelbrot.executor.execute(it) } })
@@ -67,6 +71,8 @@ class Executors(private val ctx: Context, rounds: Int) {
         }
         put(Interpreter.translate("hi", "en"), tr)
         put(Interpreter.translate("en", "hi"), tr)
+        put(Sensing.SENSE, Sensing.senseExecutor(sensors::read, clock))
+        put(Sensing.CAMERA, Sensing.cameraExecutor(sensors::capture))
     }
 
     /** Kinds this phone can run right now. FETCH only while it has validated internet (re-checked every heartbeat). */
@@ -76,6 +82,7 @@ class Executors(private val ctx: Context, rounds: Int) {
         if (mlKitReady) add(TaskKinds.LABEL)
         if (hasInternet(ctx)) add(TaskKinds.FETCH)
         addAll(speech.kinds())
+        addAll(sensors.kinds())
     }
 
     private suspend fun httpGet(url: String): Pair<Int, String> = withContext(Dispatchers.IO) {
