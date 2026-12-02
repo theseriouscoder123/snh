@@ -187,6 +187,8 @@ class Coordinator(
         var closed = false
         val finished = CompletableDeferred<Unit>()
         val pinFallbackReported = mutableSetOf<Int>()
+        /** Survey jobs: item -> the ONE phone (node id) that must answer it. Never moved to another phone. */
+        val itemPins = mutableMapOf<Int, String>()
 
         fun taskId(item: Int, stage: Int) = item * stages.size + stage
         fun itemOf(task: Int) = task / stages.size
@@ -282,6 +284,22 @@ class Coordinator(
         if (j.complete) finish(j) else dispatch()
         j.finished.await()
         return (0 until j.items).map { j.finals.getValue(it) }
+    }
+
+    /**
+     * Asks every phone that can run [kind] to run it once, for itself (e.g. read its own sensors, take a photo with its
+     * own camera). [inputFor] builds each phone's input from its name (null = skip that phone). Returns phone name ->
+     * output, or null if that phone left before answering: its task is NOT moved to another phone, because another
+     * phone's reading would be wrong. Never speculated or duplicated.
+     */
+    suspend fun survey(id: String, kind: String, inputFor: (String) -> ByteArray?): Map<String, ByteArray?> {
+        val phones = workers.values.filter { canRun(it, kind) }.mapNotNull { w -> inputFor(w.name)?.let { w to it } }
+        val j = begin(id, listOf(Stage(kind, idempotent = false)), onItemDone = { _, _ -> })
+        phones.forEach { (w, input) -> j.itemPins[addItem(j, input)] = w.id.v }
+        j.closed = true
+        if (j.complete) finish(j) else dispatch()
+        j.finished.await()
+        return phones.withIndex().associate { (i, p) -> p.first.name to j.finals.getValue(i).takeIf { it.isNotEmpty() } }
     }
 
     /**
@@ -639,6 +657,10 @@ class Coordinator(
      */
     private fun candidatesFor(j: RunningJob, t: Int): List<WorkerState> {
         val st = j.stage(t)
+        j.itemPins[j.itemOf(t)]?.let { node ->
+            val w = workers[NodeId(node)]
+            return if (w != null && canRun(w, st.kind)) listOf(w) else emptyList()
+        }
         val capable = workers.values.filter { canRun(it, st.kind) }
         val pin = st.pinTo ?: return capable
         val pinned = workers.values.lastOrNull { it.name == pin || it.id.v == pin }
@@ -658,8 +680,16 @@ class Coordinator(
         for (t in pending.toList()) {
             val kind = j.kindOf(t)
             val candidates = candidatesFor(j, t)
+            val surveyPin = j.itemPins[j.itemOf(t)]
+            if (surveyPin != null && workers[NodeId(surveyPin)]?.status != NodeStatus.ALIVE &&
+                workers[NodeId(surveyPin)]?.status != NodeStatus.SUSPECT
+            ) {
+                giveUp(j, t) // that phone is gone: its answer is missing, not redone elsewhere
+                if (job !== j) return
+                continue
+            }
             if (candidates.isEmpty()) {
-                if (warnedNoCapable.add(kind) && j.stage(t).pinTo == null) {
+                if (warnedNoCapable.add(kind) && j.stage(t).pinTo == null && surveyPin == null) {
                     record(CoordinatorEvent.NoCapablePhone(kind, clock()))
                     log("MESH no_capable_phone kind=$kind")
                 }
@@ -672,6 +702,18 @@ class Coordinator(
             assign(w, j, t, speculative = false)
         }
         if (config.speculation) speculate(j)
+    }
+
+    /** Survey item whose phone left: finishes it with an empty answer (reported as missing). Single-stage only. */
+    private suspend fun giveUp(j: RunningJob, t: Int) {
+        pending.remove(t)
+        j.done += t
+        j.inputs.remove(t)
+        val item = j.itemOf(t)
+        j.finals[item] = ByteArray(0)
+        log("MESH survey_missing job=${j.id} item=$item node=${j.itemPins[item]}")
+        j.onItemDone(item, ByteArray(0))
+        if (j.complete) finish(j)
     }
 
     /**
@@ -690,7 +732,7 @@ class Coordinator(
                 for ((t, copies) in assignments) {
                     val st = j.stage(t)
                     if (t in j.done || copies.size != 1 || copies[0].node == copyOn.id) continue
-                    if (!st.idempotent || st.pinTo != null || !canRun(copyOn, st.kind)) continue
+                    if (!st.idempotent || st.pinTo != null || j.itemOf(t) in j.itemPins || !canRun(copyOn, st.kind)) continue
                     val holder = workers.getValue(copies[0].node)
                     // Time until the holder is expected to finish it. A SUSPECT holder may never finish.
                     val remaining = if (holder.status != NodeStatus.ALIVE) Double.MAX_VALUE

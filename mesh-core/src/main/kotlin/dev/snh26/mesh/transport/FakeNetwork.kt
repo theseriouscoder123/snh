@@ -57,6 +57,10 @@ class FakeNetwork(
         nodes.getValue(to).emit(Message(from, bytes))
     }
 
+    /** Extra one-way delay on every message to or from a node (a phone further away / on a worse link). */
+    private val extraLatency = mutableMapOf<NodeId, Long>()
+    fun setExtraLatency(id: NodeId, ms: Long) { extraLatency[id] = ms }
+
     /** The node's radio is busy for [ms] (e.g. a big transfer): its outgoing messages queue up, then go out in order. */
     fun stallRadio(id: NodeId, ms: Long) {
         radioFreeAt[id] = maxOf(radioFreeAt[id] ?: 0L, clock() + ms)
@@ -119,7 +123,7 @@ class FakeNetwork(
         val txMs = if (config.bytesPerSecond > 0) bytes.size * 1000L / config.bytesPerSecond else 0
         val start = maxOf(now, radioFreeAt[from] ?: 0L)
         radioFreeAt[from] = start + txMs
-        val arriveAt = start + txMs + latency()
+        val arriveAt = start + txMs + latency() + (extraLatency[from] ?: 0) + (extraLatency[to] ?: 0)
         val drop = random.nextDouble() < config.dropProbability
         scope.launch {
             delay(arriveAt - now)
