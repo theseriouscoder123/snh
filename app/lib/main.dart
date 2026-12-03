@@ -10,6 +10,7 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   final engine = MeshEngine();
   engine.history; // start recording jobs from app start
+  engine.tasks; // and every task, for the live task chart (feature #8)
   runApp(DeviceMeshApp(engine: engine));
 }
 

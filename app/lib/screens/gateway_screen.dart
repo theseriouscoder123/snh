@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../widgets/common.dart';
+import '../widgets/task_chart.dart';
 import '../engine/models.dart';
 
 /// Use case B: phones without internet use the one phone that has it. Only phones that currently advertise internet
@@ -141,6 +142,7 @@ class _GatewayScreenState extends State<GatewayScreen> {
                 }, total: _rows.length),
               ],
               for (final r in _rows) _ResultTile(r),
+              JobTaskChart(log: widget.engine.tasks, kinds: const {'fetch'}, label: (s) => 'Request ${s.task + 1}'),
               const SizedBox(height: 16),
               Text('Weather data by Open-Meteo.com (CC BY 4.0)', style: Theme.of(context).textTheme.bodySmall),
             ],

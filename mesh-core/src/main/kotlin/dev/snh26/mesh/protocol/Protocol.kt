@@ -75,9 +75,20 @@ data class Roster(val term: Int, val coordinator: String, val successors: List<S
 @Serializable @SerialName("submit")
 data class SubmitJob(val jobId: String, val stages: List<dev.snh26.mesh.job.Stage>, val items: List<Int>) : MeshMessage
 
-/** Coordinator -> submitter: item [item] of a submitted job finished on [phone]; its output is the payload. */
+/**
+ * Coordinator -> submitter: item [item] of a submitted job finished on [phone]; its output is the payload. Feature #8:
+ * with its timing (ms since the job started on that coordinator; startMs -1 = unknown) and why that phone got it.
+ */
 @Serializable @SerialName("item")
-data class ItemResult(val jobId: String, val item: Int, val phone: String = "") : MeshMessage
+data class ItemResult(
+    val jobId: String,
+    val item: Int,
+    val phone: String = "",
+    val computeMs: Long = 0,
+    val startMs: Long = -1,
+    val endMs: Long = 0,
+    val why: dev.snh26.mesh.Why? = null,
+) : MeshMessage
 
 /** Coordinator -> submitter: every submitted item finished (or the job failed: [error]). */
 @Serializable @SerialName("finished")

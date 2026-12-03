@@ -64,7 +64,7 @@ class Worker(
     /** Admitted by a coordinator (first time, or a new one after a failover). */
     var onActive: () -> Unit = {}
     /** A job this phone submitted: an item finished / the job finished. */
-    var onItemResult: (jobId: String, item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _, _ -> }
+    var onItemResult: (result: ItemResult, output: ByteArray) -> Unit = { _, _ -> }
     var onJobFinished: (jobId: String, error: String?) -> Unit = { _, _ -> }
     /** Feature #5: another phone shared a plugin package. Not checked yet: the host checks it and asks its user. */
     var onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> }
@@ -110,6 +110,8 @@ class Worker(
     }
     private val running = mutableMapOf<Pair<String, Int>, Job>()
     private val cancelled = mutableSetOf<Pair<String, Int>>()
+    /** Tasks that failed here. A late resend of one (attempt > 1) is ignored: it would only fail again. */
+    private val failedHere = mutableSetOf<Pair<String, Int>>()
     /** (session, job) pairs whose held results were already handed to that session's coordinator. */
     private val flushed = mutableSetOf<Pair<Int, String>>()
     private val slot = Mutex() // one compute slot per phone: an honest baseline for speed-up numbers
@@ -337,7 +339,7 @@ class Worker(
                 roster = msg
                 return
             }
-            is ItemResult -> return onItemResult(msg.jobId, msg.item, frame.payload, msg.phone)
+            is ItemResult -> return onItemResult(msg, frame.payload)
             is JobFinished -> return onJobFinished(msg.jobId, msg.error)
             is PluginOffer -> return onPluginOffer(frame.payload, msg.sharedBy)
             is Denied -> {
@@ -384,6 +386,7 @@ class Worker(
             return
         }
         if (key in running) return // a retry arrived while we're still computing it
+        if (m.attempt > 1 && key in failedHere) return // a resend of a task that already failed here
         val mySession = session
         running[key] = scope.launch {
             var failure: String? = null
@@ -403,6 +406,8 @@ class Worker(
             }
             running -= key
             failure?.let { error ->
+                failedHere += key
+                if (failedHere.size > MAX_CACHED_RESULTS) failedHere.remove(failedHere.first())
                 log("MESH task_failed job=${m.jobId} task=${m.taskId} kind=${m.kind} error=${error.replace(' ', '_')}")
                 if (mySession == session) send(from, TaskFailed(m.jobId, m.taskId, error.take(200)))
                 return@launch

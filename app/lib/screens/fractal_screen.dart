@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../widgets/common.dart';
+import '../widgets/task_chart.dart';
 
 /// Use case A: a Mandelbrot image rendered tile-by-tile across the mesh. Each tile is outlined in the colour of the
 /// phone that rendered it, so partitioning and migration are visible at a glance.
@@ -26,10 +27,13 @@ class FractalScreen extends StatefulWidget {
 }
 
 class _Tile {
-  _Tile(this.rect, this.image, this.phone);
+  _Tile(this.rect, this.image, this.phone, this.span);
   final Rect rect;
   final ui.Image image;
   final String phone;
+
+  /// Timing and why this phone (feature #8).
+  final TaskSpan? span;
 }
 
 class _FractalScreenState extends State<FractalScreen> {
@@ -80,7 +84,7 @@ class _FractalScreenState extends State<FractalScreen> {
         ui.decodeImageFromPixels(fractalRgba(px), e.w!, e.h!, ui.PixelFormat.rgba8888, (img) {
           if (!mounted) return img.dispose();
           setState(() => _tiles.add(_Tile(
-                Rect.fromLTWH(e.x!.toDouble(), e.y!.toDouble(), e.w!.toDouble(), e.h!.toDouble()), img, e.phone)));
+                Rect.fromLTWH(e.x!.toDouble(), e.y!.toDouble(), e.w!.toDouble(), e.h!.toDouble()), img, e.phone, e.span)));
         });
       case JobDone() when e.jobId == _jobId:
         setState(() => _ms = e.ms);
@@ -120,7 +124,22 @@ class _FractalScreenState extends State<FractalScreen> {
               borderRadius: BorderRadius.circular(8),
               child: ColoredBox(
                 color: Colors.black,
-                child: CustomPaint(painter: _FractalPainter(_tiles, _size.toDouble(), _showOwners)),
+                // Feature #8: tap a tile to see why its phone drew it.
+                child: LayoutBuilder(builder: (context, box) => GestureDetector(
+                      onTapUp: (d) {
+                        final p = d.localPosition * (_size / box.maxWidth);
+                        for (final t in _tiles.reversed) {
+                          if (t.rect.contains(p) && t.span != null) {
+                            showWhySheet(context, t.span!, 'Tile ${t.span!.task}');
+                            return;
+                          }
+                        }
+                      },
+                      child: CustomPaint(
+                        size: Size.square(box.maxWidth),
+                        painter: _FractalPainter(_tiles, _size.toDouble(), _showOwners),
+                      ),
+                    )),
               ),
             ),
           ),
@@ -137,6 +156,8 @@ class _FractalScreenState extends State<FractalScreen> {
             const SizedBox(height: 6),
             PhoneShareBar(counts: counts, total: _total),
           ],
+          const SizedBox(height: 8),
+          JobTaskChart(log: widget.engine.tasks, kinds: {widget.kind}, label: (s) => 'Tile ${s.task}'),
           const SizedBox(height: 8),
           Row(children: [
             const Text('Grid'),

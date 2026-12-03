@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../widgets/common.dart';
+import '../widgets/task_chart.dart';
 
 /// Use case E (hero): offline photo analysis. Photos are labelled and their text is read by on-device ML Kit on
 /// whichever phones the scheduler picks. Nothing goes to the internet. The album is searchable and every photo shows
@@ -149,6 +150,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
               const SizedBox(height: 8),
               if (_jobId != null && _photos.isNotEmpty)
                 PhoneShareBar(counts: _counts(), total: _photos.length),
+              JobTaskChart(log: widget.engine.tasks, kinds: const {'label'}, label: (s) => 'Photo ${s.task + 1}'),
               if (_ms != null) Text('Analysed $done photos in ${(_ms! / 1000).toStringAsFixed(1)} s'),
               if (_error != null) Text('Failed: $_error', style: TextStyle(color: Theme.of(context).colorScheme.error)),
               const SizedBox(height: 8),

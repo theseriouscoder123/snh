@@ -128,7 +128,18 @@ class StageDone(
     val computeMs: Long,
     val isFinal: Boolean,
     val at: Long,
-)
+    /** Feature #8: when the winning copy was first sent (null = the result came without an assignment, e.g. handed over). */
+    val sentAt: Long? = null,
+    /** When the job started: the task chart's zero. */
+    val jobStartedAt: Long = 0,
+    /** Why this phone got the task (null when [sentAt] is null). */
+    val why: Why? = null,
+) {
+    /** The same, as sent to a phone that submitted the job (times relative to the job's start). */
+    fun toItemResult(jobId: String, item: Int) = ItemResult(
+        jobId, item, phone, computeMs, startMs = sentAt?.let { it - jobStartedAt } ?: -1, endMs = at - jobStartedAt, why = why,
+    )
+}
 
 /**
  * Coordinator = capability registry + scheduler + failure detector + migration + aggregator.
@@ -193,7 +204,10 @@ class Coordinator(
         val avgTaskMs: Long?,
     )
 
-    private class Assignment(val node: NodeId, var sentAt: Long, var attempt: Int, val speculative: Boolean)
+    private class Assignment(val node: NodeId, var sentAt: Long, var attempt: Int, val speculative: Boolean, val why: Why) {
+        /** [sentAt] moves on every resend; this doesn't (the task chart's bar starts here). */
+        val firstSentAt = sentAt
+    }
 
     private val workers = linkedMapOf<NodeId, WorkerState>()
     private val _events = mutableListOf<CoordinatorEvent>()
@@ -223,6 +237,7 @@ class Coordinator(
         var items = 0
         var closed = false
         val finished = CompletableDeferred<Unit>()
+        var startedAt = 0L
         val pinFallbackReported = mutableSetOf<Int>()
         /** Survey jobs: item -> the ONE phone (node id) that must answer it. Never moved to another phone. */
         val itemPins = mutableMapOf<Int, String>()
@@ -327,9 +342,11 @@ class Coordinator(
         inputs: List<ByteArray>,
         itemIds: List<Int>? = null,
         onItemDone: (item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _ -> },
+        /** Every finished stage, with its timing and "why this phone" (feature #8). */
+        onStage: suspend (StageDone) -> Unit = {},
     ): List<ByteArray> {
         jobSlot.lock() // one job at a time; a job submitted by another phone waits its turn (released in finish)
-        val j = begin(id, stages, onItemDone = onItemDone, itemIds = itemIds)
+        val j = begin(id, stages, onItemDone = onItemDone, onStage = onStage, itemIds = itemIds)
         inputs.forEach { addItem(j, it) } // all first, then one dispatch: no premature backup copies
         j.closed = true
         if (j.complete) finish(j) else dispatch()
@@ -417,6 +434,7 @@ class Coordinator(
         check(job == null) { "one job at a time" }
         require(stages.isNotEmpty())
         val j = RunningJob(id, stages, onItemDone, onStage, itemIds)
+        j.startedAt = clock()
         job = j
         pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear(); failedOn.clear()
         workers.values.forEach { it.inFlight.clear() }
@@ -604,9 +622,9 @@ class Coordinator(
         log("MESH job_submitted job=${m.jobId} by=${nameOf(owner)} items=${inputs.size} term=$term")
         scope.launch {
             val error = try {
-                runPipeline(m.jobId, m.stages, inputs, itemIds = m.items) { local, out, phone ->
-                    scope.launch { send(owner, Frame(ItemResult(m.jobId, m.items[local], phone), out)) }
-                }
+                runPipeline(m.jobId, m.stages, inputs, itemIds = m.items, onStage = { d ->
+                    if (d.isFinal) send(owner, Frame(d.toItemResult(m.jobId, m.items[d.item]), d.output))
+                })
                 null
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
@@ -710,6 +728,7 @@ class Coordinator(
                 w.lastKind = kind
             }
         }
+        val mine = assignments[t]?.firstOrNull { it.node == from }
         assignments[t]?.removeAll { it.node == from }
         if (t in j.done) {
             // Idempotent by task id: a retried, migrated or backup copy may finish twice; keep the first answer.
@@ -738,7 +757,7 @@ class Coordinator(
         val item = j.itemOf(t)
         val stage = j.stageOf(t)
         val isFinal = stage == j.stages.lastIndex
-        val info = StageDone(j.id, item, stage, kind, nameOf(from), payload, m.computeMs, isFinal, now)
+        val info = StageDone(j.id, item, stage, kind, nameOf(from), payload, m.computeMs, isFinal, now, mine?.firstSentAt, j.startedAt, mine?.why)
         onTaskDone(info)
         j.onStage(info)
         if (isFinal) {
@@ -816,7 +835,7 @@ class Coordinator(
             val w = candidates.filter { it.inFlight.size < config.maxInFlightPerWorker }
                 .minByOrNull { (it.inFlight.size + 1) * estimateMs(it, kind) } ?: continue
             pending.remove(t)
-            assign(w, j, t, speculative = false)
+            assign(w, j, t, speculative = false, why = explain(j, t, w, candidates))
         }
         if (config.speculation) speculate(j)
     }
@@ -861,12 +880,58 @@ class Coordinator(
             }
             val (t, holder, copyOn) = best ?: return
             record(CoordinatorEvent.TaskSpeculated(t, copyOn.id, holder.id, now))
-            assign(copyOn, j, t, speculative = true)
+            val kind = j.kindOf(t)
+            val reason = if (holder.status != NodeStatus.ALIVE) "Backup copy: ${holder.name} stopped responding while holding it"
+            else "Backup copy: ${holder.name} was expected to finish it ${Why.ms(bestGain)} later than this phone. First result wins"
+            assign(copyOn, j, t, speculative = true, why = Why(reason, options(j, t, copyOn, listOf(copyOn, holder)).map {
+                if (it.phone == holder.name) it.copy(note = "already has it (the original copy)", estMs = null) else it
+            }))
         }
     }
 
-    private suspend fun assign(w: WorkerState, j: RunningJob, taskId: Int, speculative: Boolean) {
-        assignments.getOrPut(taskId) { mutableListOf() } += Assignment(w.id, clock(), 1, speculative)
+    /**
+     * Feature #8: "why this phone?" for task [t] given to [chosen] out of [allowed], from the same numbers dispatch() just
+     * used. Every online phone is listed, with its estimated finish or the reason it couldn't take the task.
+     */
+    private fun explain(j: RunningJob, t: Int, chosen: WorkerState, allowed: List<WorkerState>): Why {
+        val st = j.stage(t)
+        val est = (chosen.inFlight.size + 1) * estimateMs(chosen, st.kind)
+        val failed = failedOn[t].orEmpty().map { nameOf(it) }
+        val reason = when {
+            j.itemOf(t) in j.itemPins -> "Survey: each phone answers for itself (its own sensors or camera)"
+            st.pinTo != null && (chosen.name == st.pinTo || chosen.id.v == st.pinTo) -> "This stage is pinned to ${chosen.name}"
+            allowed.size == 1 -> "The only phone that can run it right now"
+            else -> "Earliest estimated finish: ${Why.ms(est)}"
+        }
+        val retry = if (failed.isEmpty()) "" else "Retry after it failed on ${failed.joinToString()}. "
+        return Why(retry + reason, options(j, t, chosen, allowed))
+    }
+
+    private fun options(j: RunningJob, t: Int, chosen: WorkerState, allowed: List<WorkerState>): List<Why.Option> {
+        val kind = j.kindOf(t)
+        return workers.values.filter { it.status != NodeStatus.DEAD }.map { w ->
+            val blocked = when {
+                kind !in w.caps.kinds -> "can't run $kind"
+                w.status == NodeStatus.SUSPECT -> "not responding"
+                failedOn[t]?.contains(w.id) == true -> "this task failed there"
+                w !in allowed -> if (j.itemOf(t) in j.itemPins) "answers its own part of the survey" else "the stage is pinned to another phone"
+                else -> null
+            }
+            if (blocked != null) return@map Why.Option(w.name, null, blocked, w === chosen)
+            val queued = w.inFlight.size
+            val avg = w.avgMs[kind]
+            val speed = if (avg != null) "${Why.ms(avg)} per task" else "speed not measured yet, guessed ${Why.ms(estimateMs(w, kind))}"
+            val note = when {
+                queued >= config.maxInFlightPerWorker && w !== chosen -> "busy: $queued tasks queued ($speed)"
+                queued == 0 -> "idle, $speed"
+                else -> "$queued queued, $speed"
+            }
+            Why.Option(w.name, ((queued + 1) * estimateMs(w, kind)).toLong(), note, w === chosen)
+        }.sortedWith(compareBy({ !it.chosen }, { it.estMs ?: Long.MAX_VALUE }))
+    }
+
+    private suspend fun assign(w: WorkerState, j: RunningJob, taskId: Int, speculative: Boolean, why: Why) {
+        assignments.getOrPut(taskId) { mutableListOf() } += Assignment(w.id, clock(), 1, speculative, why)
         w.inFlight += taskId
         if (w.isLocal) runLocally(j, taskId) else sendAssign(w.id, j, taskId, 1)
     }

@@ -3,6 +3,7 @@ package dev.snh26.mesh
 import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.protocol.Capabilities
+import dev.snh26.mesh.protocol.ItemResult
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.Transport
 import kotlinx.coroutines.CompletableDeferred
@@ -61,7 +62,7 @@ class MeshNode(
             w.lastOutageMs?.let { if (w.state == Worker.State.ACTIVE) onRejoined(it) }
             scope.launch { owned.values.toList().forEach { dispatch(it) } } // (re)send jobs to the new coordinator
         }
-        w.onItemResult = { id, item, out, phone -> owned[id]?.let { record(it, item, out, phone) } }
+        w.onItemResult = { r, out -> owned[r.jobId]?.let { record(it, r.item, out, r) } }
         w.onPluginOffer = onPluginOffer
         w.onJobFinished = { id, error -> if (error != null) owned[id]?.done?.completeExceptionally(IllegalStateException(error)) }
         w.start()
@@ -90,7 +91,7 @@ class MeshNode(
         val id: String,
         val stages: List<Stage>,
         val inputs: List<ByteArray>,
-        val onItem: (item: Int, output: ByteArray, phone: String) -> Unit,
+        val onItem: (item: Int, output: ByteArray, info: ItemResult) -> Unit,
     ) {
         val finals = mutableMapOf<Int, ByteArray>()
         val done = CompletableDeferred<List<ByteArray>>()
@@ -107,7 +108,8 @@ class MeshNode(
         id: String,
         stages: List<Stage>,
         inputs: List<ByteArray>,
-        onItem: (item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _ -> },
+        /** Each finished item, with who computed it, its timing and why that phone got it (see ItemResult). */
+        onItem: (item: Int, output: ByteArray, info: ItemResult) -> Unit = { _, _, _ -> },
     ): List<ByteArray> {
         val j = OwnedJob(id, stages, inputs, onItem)
         owned[id] = j
@@ -129,7 +131,9 @@ class MeshNode(
         if (c != null) {
             scope.launch {
                 try {
-                    c.runPipeline(j.id, j.stages, items.map { j.inputs[it] }, itemIds = items) { local, out, phone -> record(j, items[local], out, phone) }
+                    c.runPipeline(j.id, j.stages, items.map { j.inputs[it] }, itemIds = items, onStage = { d ->
+                        if (d.isFinal) record(j, items[d.item], d.output, d.toItemResult(j.id, items[d.item]))
+                    })
                 } catch (e: Exception) {
                     j.done.completeExceptionally(e)
                 }
@@ -141,10 +145,10 @@ class MeshNode(
         }
     }
 
-    private fun record(j: OwnedJob, item: Int, out: ByteArray, phone: String) {
+    private fun record(j: OwnedJob, item: Int, out: ByteArray, info: ItemResult) {
         if (item !in j.inputs.indices || item in j.finals) return
         j.finals[item] = out
-        j.onItem(item, out, phone)
+        j.onItem(item, out, info)
         if (j.finals.size == j.inputs.size) complete(j)
     }
 

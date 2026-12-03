@@ -6,6 +6,7 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../widgets/common.dart';
+import '../widgets/task_chart.dart';
 
 /// Feature #2: a live interpreter where each step runs on a different phone, offline:
 /// listen (mic phone) → speech-to-text → translate → speak (speaker phone).
@@ -200,6 +201,11 @@ class _InterpreterScreenState extends State<InterpreterScreen> {
                 const Padding(padding: EdgeInsets.only(top: 16), child: Text('Listening… speak a sentence, then pause.')),
               const SizedBox(height: 8),
               for (final s in sentences) _SentenceCard(s, _stageIcons),
+              JobTaskChart(
+                log: widget.engine.tasks,
+                kinds: const {'interpreter'},
+                label: (s) => 'Sentence ${s.task + 1}, ${const ['listen', 'speech-to-text', 'translate', 'speak'][s.stage.clamp(0, 3)]}',
+              ),
             ],
           ),
         );

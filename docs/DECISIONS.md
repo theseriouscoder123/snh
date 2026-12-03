@@ -4,6 +4,24 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-016 — Live task chart and "Why this phone?": explanations recorded at decision time
+**Date:** 3 Dec 2026
+**Decision:** Feature #8. When the coordinator assigns a task, it records a `Why`: the rule that decided (earliest
+estimated finish, the only capable phone, pinned stage, survey, backup copy, retry after a failure) and, for every
+online phone, its estimated finish (tasks queued + this one, × its average time for that kind) or why it couldn't take
+the task (no such ability, not responding, failed this task, pinned elsewhere, queue full). It travels with the result
+(`StageDone`, and `ItemResult` for a job submitted from another phone) together with when the task was first sent.
+The app draws one lane per phone: a bar from "sent" to "result", solid for the compute time the phone measured, light
+for queue + radio. Tapping a bar or a fractal tile opens the explanation. The chart is fed by a task log on the engine
+(`TaskLog`), so it has every task even if the screen is rebuilt mid-job.
+**Why:** Built from the numbers the scheduler used at that moment, it explains the real decision, including the odd
+ones (e.g. a slow phone getting an early tile because no speeds were known yet and the others' queues were full).
+That is more honest and more useful to judges than a story made up afterwards.
+**Trade-offs:** Times are relative to the coordinator's job start; for a job resumed after a failover, the new
+coordinator's run starts at 0 again. Results handed over after a failover have no bar start (shown as handed over).
+The explanation adds ~1 short string per phone per task to the result (a few hundred bytes).
+Also fixed on the way: a worker ignores a late resend of a task that already failed on it (it would only fail again).
+
 ## D-015 — Plugin marketplace: share over the mesh, every phone checks for itself, consent by publisher fingerprint
 **Date:** 3 Dec 2026
 **Decision:** Feature #5, built on D-013.

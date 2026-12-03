@@ -333,3 +333,16 @@ phones run on the emulator's CPU and share its WebView, so times are not real me
 
 Real phones: not yet run. Demo D plan: publish Julia on one phone, accept on two, decline on one, render; then the
 tampered copy and the never-ending plugin.
+
+## Feature #8 — live task chart + "Why this phone?" (3 Dec 2026)
+
+**env=fake**, `WhyTest` (3 tests): all 30 tasks of a job carry an explanation and a send time; the explained phone is
+the one that ran the task; whenever the reason is "earliest estimated finish", the chosen phone's estimate is ≤ every
+free phone's estimate. Example from the test: `Earliest estimated finish: ~800 ms | SLOW: 800 1 queued, ~400 ms per
+task | FAST: 300 busy: 2 tasks queued (~100 ms per task) | NOPE: can't run work`. Pinned stages, retries after a failure
+and backup copies give their own reasons; a phone that submitted a job gets the timing and reasons too.
+All 104 engine tests and 25 Dart tests pass.
+
+**env=sim** (emulator): the fractal screen shows the chart for all 4 phones; tapping a tile or a bar opens the
+explanation (e.g. tile 7 went to Sim-Slow at the start because no speeds were known yet and the other three already
+had 2 tasks queued). Times in simulator mode are not real measurements.

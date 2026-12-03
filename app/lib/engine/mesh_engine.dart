@@ -65,6 +65,9 @@ class MeshEngine {
 
   /// Finished jobs this session (for the "Recent jobs" list). Starts listening as soon as the engine exists.
   late final JobHistory history = JobHistory(jobs);
+
+  /// Feature #8: every task of the latest job of each kind (timing + why this phone), for the live task chart.
+  late final TaskLog tasks = TaskLog(jobs);
   Future<void> meshJob() => _methods.invokeMethod('meshJob');
   Future<void> localJob() => _methods.invokeMethod('localJob');
   Future<void> rttTest() => _methods.invokeMethod('rttTest');

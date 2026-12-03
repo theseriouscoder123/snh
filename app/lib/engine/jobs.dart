@@ -26,6 +26,7 @@ sealed class JobEvent {
           h: m['h'] as int?,
           pixels: m['pixels'] as Uint8List?,
           result: m['result'] as String?,
+          span: TaskSpan.fromMap(m, m['phone'] as String, m['taskId'] as int),
         );
       case 'done':
         return JobDone(jobId, m['kind'] as String, m['ms'] as int, {
@@ -50,10 +51,86 @@ class JobStarted extends JobEvent {
   final int? height;
 }
 
+/// Feature #8: why the scheduler gave a task to its phone. Built by the coordinator at the moment it decided.
+class TaskWhy {
+  const TaskWhy(this.reason, this.options);
+
+  /// The rule that decided it, e.g. "Earliest estimated finish: ~340 ms".
+  final String reason;
+
+  /// Every phone that was online, chosen one first.
+  final List<WhyOption> options;
+
+  static TaskWhy? fromMap(Object? o) {
+    if (o is! Map) return null;
+    return TaskWhy(o['reason'] as String? ?? '', [
+      for (final x in (o['options'] as List? ?? const []))
+        if (x is Map)
+          WhyOption(x['phone'] as String? ?? '?', (x['estMs'] as num?)?.toInt(), x['note'] as String? ?? '',
+              chosen: x['chosen'] as bool? ?? false),
+    ]);
+  }
+}
+
+class WhyOption {
+  const WhyOption(this.phone, this.estMs, this.note, {this.chosen = false});
+  final String phone;
+
+  /// Estimated finish on that phone (null = it couldn't take the task; [note] says why).
+  final int? estMs;
+  final String note;
+  final bool chosen;
+}
+
+/// Feature #8: one task on the live task chart.
+class TaskSpan {
+  const TaskSpan({
+    required this.phone,
+    required this.task,
+    required this.stage,
+    required this.kind,
+    required this.endMs,
+    required this.computeMs,
+    this.startMs,
+    this.why,
+  });
+
+  final String phone;
+  final int task;
+  final int stage;
+  final String kind;
+
+  /// Sent / result arrived, ms since the job started. startMs null: arrived without being sent (handed over).
+  final int? startMs;
+  final int endMs;
+
+  /// Measured on the phone that ran it; the rest of the bar is waiting in its queue plus the radio.
+  final int computeMs;
+  final TaskWhy? why;
+
+  static TaskSpan? fromMap(Map<Object?, Object?> m, String phone, int task) {
+    final end = (m['endMs'] as num?)?.toInt();
+    if (end == null) return null;
+    return TaskSpan(
+      phone: phone,
+      task: task,
+      stage: m['stage'] as int? ?? 0,
+      kind: m['kind'] as String? ?? '',
+      startMs: (m['startMs'] as num?)?.toInt(),
+      endMs: end,
+      computeMs: (m['computeMs'] as num?)?.toInt() ?? 0,
+      why: TaskWhy.fromMap(m['why']),
+    );
+  }
+}
+
 class TaskDone extends JobEvent {
   const TaskDone(super.jobId, this.taskId, this.phone,
-      {this.x, this.y, this.w, this.h, this.pixels, this.result});
+      {this.x, this.y, this.w, this.h, this.pixels, this.result, this.span});
   final int taskId;
+
+  /// Timing and "why this phone" (feature #8); null from engines that don't send it.
+  final TaskSpan? span;
 
   /// Name of the phone that produced this result.
   final String phone;
@@ -88,7 +165,11 @@ class UtteranceStage extends JobEvent {
     this.error,
     this.synthetic = false,
     this.empty = false,
+    this.span,
   });
+
+  /// Timing and "why this phone" (feature #8).
+  final TaskSpan? span;
 
   final int sentence;
   final int stage;
@@ -124,6 +205,7 @@ class UtteranceStage extends JobEvent {
       error: m['error'] as String?,
       synthetic: m['synthetic'] as bool? ?? false,
       empty: m['empty'] as bool? ?? false,
+      span: TaskSpan.fromMap(m, m['phone'] as String? ?? '?', m['sentence'] as int? ?? 0),
     );
   }
 }
@@ -357,3 +439,56 @@ String kindLabel(String kind) => switch (kind) {
       'interpreter' => 'Live interpreter',
       _ => 'Hash job',
     };
+
+/// Feature #8: the tasks of the latest job of each kind, with timing and "why this phone", for the live task chart.
+/// Lives on the engine and listens from the start, so a chart built mid-job (or rebuilt) still has every task.
+class TaskLog extends ChangeNotifier {
+  TaskLog(Stream<JobEvent> jobs) {
+    jobs.listen(_onEvent);
+  }
+
+  final Map<String, TaskLogJob> _byKind = {};
+  final Map<String, TaskLogJob> _byId = {};
+
+  /// The most recently started job of any of [kinds].
+  TaskLogJob? latest(Set<String> kinds) {
+    TaskLogJob? best;
+    for (final k in kinds) {
+      final j = _byKind[k];
+      if (j != null && (best == null || j.seq > best.seq)) best = j;
+    }
+    return best;
+  }
+
+  int _seq = 0;
+
+  void _onEvent(JobEvent e) {
+    switch (e) {
+      case JobStarted():
+        final j = TaskLogJob(e.jobId, e.kind, ++_seq);
+        _byId.remove(_byKind[e.kind]?.jobId);
+        _byKind[e.kind] = j;
+        _byId[e.jobId] = j;
+      case TaskDone(span: final s?):
+        _byId[e.jobId]?.spans.add(s);
+      case UtteranceStage(span: final s?):
+        _byId[e.jobId]?.spans.add(s);
+      case JobDone():
+        _byId[e.jobId]?.running = false;
+      case JobFailed():
+        _byId[e.jobId]?.running = false;
+      default:
+        return;
+    }
+    notifyListeners();
+  }
+}
+
+class TaskLogJob {
+  TaskLogJob(this.jobId, this.kind, this.seq);
+  final String jobId;
+  final String kind;
+  final int seq;
+  final List<TaskSpan> spans = [];
+  bool running = true;
+}

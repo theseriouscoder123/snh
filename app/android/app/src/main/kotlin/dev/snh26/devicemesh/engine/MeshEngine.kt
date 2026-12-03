@@ -14,6 +14,7 @@ import dev.snh26.mesh.StageDone
 import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.MeshNode
+import dev.snh26.mesh.Why
 import dev.snh26.mesh.Worker
 import dev.snh26.mesh.LiveInterpreter
 import dev.snh26.mesh.job.Interpreter
@@ -437,10 +438,13 @@ object MeshEngine {
             val t0 = clock()
             val byPhone = mutableMapOf<String, Int>()
             try {
-                val results = n.submit(job.id, listOf(Stage(job.kind)), job.inputs) { item, out, phone ->
-                    byPhone[phone] = (byPhone[phone] ?: 0) + 1
+                val results = n.submit(job.id, listOf(Stage(job.kind)), job.inputs) { item, out, info ->
+                    byPhone[info.phone] = (byPhone[info.phone] ?: 0) + 1
                     // After this phone took over, its own coordinator reports each tile (onTaskDone): don't send it twice.
-                    if (coordinator == null) emitTask(job.id, item, phone, job.kind, out, computeMs = 0, stage = 0, final = true)
+                    if (coordinator == null) {
+                        emitTask(job.id, item, info.phone, job.kind, out, info.computeMs, stage = 0, final = true,
+                            startMs = info.startMs.takeIf { it >= 0 }, endMs = info.endMs, why = info.why)
+                    }
                 }
                 val ms = clock() - t0
                 bench("${job.kind}_job_ms", ms, "tasks=${job.inputs.size} submitted_from=worker")
@@ -653,6 +657,8 @@ object MeshEngine {
             "heard" to u.heard, "translated" to u.translated, "from" to u.from, "to" to u.to,
             "audioMs" to u.audioMs, "listenMs" to u.listenMs, "sttMs" to u.sttMs, "translateMs" to u.translateMs,
             "speakMs" to u.speakMs, "error" to u.error, "synthetic" to u.synthetic, "empty" to u.isEmpty,
+            "computeMs" to d.computeMs, "startMs" to d.sentAt?.let { it - d.jobStartedAt }, "endMs" to d.at - d.jobStartedAt,
+            "why" to whyMap(d.why),
         ))
     }
 
@@ -728,13 +734,29 @@ object MeshEngine {
     private fun onTaskDone(d: StageDone) {
         if (isInterpreterKind(d.kind)) return onInterpreterStage(d)
         if (d.kind == Sensing.SENSE || d.kind == Sensing.CAMERA) return // results arrive as one "sensing" event
-        emitTask(d.jobId, d.item, d.phone, d.kind, d.output, d.computeMs, d.stage, d.isFinal)
+        emitTask(d.jobId, d.item, d.phone, d.kind, d.output, d.computeMs, d.stage, d.isFinal,
+            d.sentAt?.let { it - d.jobStartedAt }, d.at - d.jobStartedAt, d.why)
     }
 
-    private fun emitTask(jobId: String, item: Int, phone: String, kind: String, output: ByteArray, computeMs: Long, stage: Int, final: Boolean) {
+    /** Feature #8: "why this phone?" as plain maps for the platform channel. */
+    private fun whyMap(w: Why?): Map<String, Any?>? = w?.let {
+        mapOf("reason" to it.reason, "options" to it.options.map { o ->
+            mapOf("phone" to o.phone, "estMs" to o.estMs, "note" to o.note, "chosen" to o.chosen)
+        })
+    }
+
+    /**
+     * [startMs]/[endMs]: when the task was sent / its result arrived, in ms since the job started (feature #8, the live
+     * task chart); startMs null = it arrived without being sent (e.g. handed over after a failover).
+     */
+    private fun emitTask(
+        jobId: String, item: Int, phone: String, kind: String, output: ByteArray, computeMs: Long, stage: Int, final: Boolean,
+        startMs: Long? = null, endMs: Long? = null, why: Why? = null,
+    ) {
         val base = mapOf(
             "type" to "task", "jobId" to jobId, "taskId" to item, "phone" to phone,
             "stage" to stage, "kind" to kind, "computeMs" to computeMs, "final" to final,
+            "startMs" to startMs, "endMs" to endMs, "why" to whyMap(why),
         )
         val extra: Map<String, Any?> = when {
             // Fractal plugins (feature #5) return tiles in the same format as the built-in renderer.
