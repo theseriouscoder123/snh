@@ -83,6 +83,18 @@ data class ItemResult(val jobId: String, val item: Int, val phone: String = "") 
 @Serializable @SerialName("finished")
 data class JobFinished(val jobId: String, val error: String? = null) : MeshMessage
 
+/**
+ * Feature #5: a plugin package (the payload) shared with the mesh. Worker -> coordinator, which passes it on to every
+ * other phone with [sharedBy] set to the sender's authenticated name. Every phone checks the package itself (signature,
+ * sandbox rules) and asks its user: the phones it passed through are not trusted.
+ */
+@Serializable @SerialName("plugin")
+data class PluginOffer(val sharedBy: String) : MeshMessage
+
+/** Worker -> coordinator: the task failed on this phone (e.g. a plugin crashed or ran out of time). */
+@Serializable @SerialName("failed")
+data class TaskFailed(val jobId: String, val taskId: Int, val error: String) : MeshMessage
+
 /** Several byte arrays in one payload: [u32 count]([u32 length][bytes])*. */
 object Blobs {
     fun encode(parts: List<ByteArray>): ByteArray {

@@ -10,10 +10,16 @@ import '../widgets/common.dart';
 /// Use case A: a Mandelbrot image rendered tile-by-tile across the mesh. Each tile is outlined in the colour of the
 /// phone that rendered it, so partitioning and migration are visible at a glance.
 class FractalScreen extends StatefulWidget {
-  const FractalScreen({super.key, required this.engine, this.simulated = false});
+  const FractalScreen({super.key, required this.engine, this.simulated = false, this.kind = 'mandelbrot', this.title});
 
   final MeshEngine engine;
   final bool simulated;
+
+  /// 'mandelbrot' (built in) or a fractal plugin's kind (feature #5), e.g. 'plugin.julia'.
+  final String kind;
+
+  /// Plugin name, shown in the title; null = the built-in fractal.
+  final String? title;
 
   @override
   State<FractalScreen> createState() => _FractalScreenState();
@@ -59,7 +65,7 @@ class _FractalScreenState extends State<FractalScreen> {
 
   void _onEvent(JobEvent e) {
     switch (e) {
-      case JobStarted(kind: 'mandelbrot'):
+      case JobStarted() when e.kind == widget.kind:
         setState(() {
           _jobId = e.jobId;
           _total = e.total;
@@ -85,7 +91,7 @@ class _FractalScreenState extends State<FractalScreen> {
   }
 
   void _run() => widget.engine.fractalJob(
-      width: _size, height: _size, tilesX: _grid, tilesY: _grid, maxIter: _details[_detail]!);
+      width: _size, height: _size, tilesX: _grid, tilesY: _grid, maxIter: _details[_detail]!, kind: widget.kind);
 
   @override
   Widget build(BuildContext context) {
@@ -96,14 +102,17 @@ class _FractalScreenState extends State<FractalScreen> {
     final running = _jobId != null && _ms == null && _error == null;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Mesh fractal'),
+        title: Text(widget.title == null ? 'Mesh fractal' : 'Plugin: ${widget.title}'),
         bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('A Mandelbrot image is cut into tiles. Each phone renders the tiles the scheduler gives it; '
-              'the outline colour shows who drew each tile.'),
+          Text(widget.title == null
+              ? 'A Mandelbrot image is cut into tiles. Each phone renders the tiles the scheduler gives it; '
+                  'the outline colour shows who drew each tile.'
+              : 'Rendered by the "${widget.title}" plugin, in a sandbox on each phone. Only phones that installed it get '
+                  'tiles; the outline colour shows who drew each one.'),
           const SizedBox(height: 12),
           AspectRatio(
             aspectRatio: 1,

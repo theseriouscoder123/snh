@@ -14,7 +14,7 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 
 /**
- * Feature #5 (spike): a plugin as it travels phone to phone: manifest + WebAssembly + the publisher's signature.
+ * Feature #5: a plugin as it travels phone to phone: manifest + WebAssembly + the publisher's signature.
  *
  * The signature (ECDSA P-256 over SHA-256 of manifest and code) proves two things before anything runs: the code is
  * exactly what the publisher released (not altered by any phone it passed through), and who published it. A phone only
@@ -54,7 +54,13 @@ class PluginPackage(val manifest: Manifest, val publisherKey: ByteArray, val sig
      * Does NOT check the code itself; [WasmPlugin] does that (no imports, exports, memory) before it can run.
      */
     fun verify(trustedFingerprints: Set<String>) {
-        if (sha256Hex(wasm) != manifest.wasmSha256) throw Invalid("code does not match its manifest")
+        checkSignature()
+        if (publisherFingerprint !in trustedFingerprints) throw Invalid("publisher $publisherFingerprint is not trusted on this phone")
+    }
+
+    /** Integrity and signature only: the code is exactly what this publisher signed. Says nothing about trust. */
+    fun checkSignature() {
+        if (sha256Hex(wasm) != manifest.wasmSha256) throw Invalid("code does not match its manifest (changed after signing)")
         val key = try {
             KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(publisherKey))
         } catch (e: Exception) {
@@ -62,7 +68,6 @@ class PluginPackage(val manifest: Manifest, val publisherKey: ByteArray, val sig
         }
         val ok = Signature.getInstance(ALG).run { initVerify(key); update(signedBytes(manifest, wasm)); verify(signature) }
         if (!ok) throw Invalid("signature check failed: altered, or not signed by this publisher")
-        if (publisherFingerprint !in trustedFingerprints) throw Invalid("publisher $publisherFingerprint is not trusted on this phone")
     }
 
     companion object {

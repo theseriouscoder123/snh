@@ -29,6 +29,8 @@ import dev.snh26.mesh.job.SlowedExecutor
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.job.TileJob
+import dev.snh26.mesh.plugin.PluginPackage
+import dev.snh26.mesh.plugin.PluginShelf
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
@@ -90,9 +92,28 @@ object MeshEngine {
     @Volatile private var busy: String? = null
     private val logLines = ArrayDeque<String>()
 
+    // ---- Feature #5: plugins ----
+    /** Plugins installed on this phone (kept across sessions, in app storage). */
+    private lateinit var plugins: PluginShelf
+    /** This phone as a plugin publisher (its own signing key in the Android Keystore). */
+    private lateinit var publisher: PluginPublisher
+    private val catalog by lazy { publisher.catalog() }
+    /** One WebView runtime per plugin code, shared with the simulated phones (they compute on this phone anyway). */
+    private val webPlugins = java.util.concurrent.ConcurrentHashMap<String, WebPlugin>()
+    /** A plugin another phone shared, checked and waiting for this phone's user to accept or decline. Mesh thread only. */
+    private class Offer(val id: Int, val bytes: ByteArray, val sharedBy: String, val pkg: PluginPackage, val trusted: Boolean, val installedVersion: Int?)
+    private val offers = mutableListOf<Offer>()
+    private var offerSeq = 0
+
     fun init(ctx: Context) {
         app = ctx.applicationContext
+        if (!::plugins.isInitialized) {
+            plugins = PluginShelf(java.io.File(app.filesDir, "plugins"), ::webRuntime, log = ::log)
+            publisher = PluginPublisher(app)
+        }
     }
+
+    private fun webRuntime(pkg: PluginPackage): WebPlugin = webPlugins.getOrPut(pkg.manifest.wasmSha256) { WebPlugin(app, pkg.wasm) }
 
     private fun clock() = SystemClock.elapsedRealtime()
 
@@ -124,7 +145,7 @@ object MeshEngine {
             batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             charging = bm.isCharging,
             netType = "nearby",
-            kinds = executors?.kinds() ?: listOf(TaskKinds.HASH),
+            kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds(),
         )
     }
 
@@ -167,8 +188,9 @@ object MeshEngine {
                 NearbyTransport(app, name, ::log).also { transport = it }
             }
             val n = MeshNode(
-                t, scope, secret, ::capabilities, ex.byKind, config, ::clock, env, ::log,
+                t, scope, secret, ::capabilities, plugins.withBuiltIns(ex.byKind), config, ::clock, env, ::log,
                 onTaskDone = ::onTaskDone,
+                onPluginOffer = ::onPluginOffer,
                 onTookOver = { term, lost ->
                     this@MeshEngine.role = Role.COORDINATOR
                     note("warn", "Coordinator $lost was lost: this phone took over (term $term)")
@@ -193,15 +215,33 @@ object MeshEngine {
     /** Simulated phones: same executors, slowed down by a factor; one of them has "internet" (if this phone does). */
     private fun startSimPhones(net: FakeNetwork, secret: MeshSecret, config: MeshConfig, ex: Executors): List<Worker> =
         SIM_SPECS.map { spec ->
-            val executors: Map<String, TaskExecutor> = ex.byKind.mapValues { (_, e) -> SlowedExecutor(spec.slowdown, ::clock, e) }
+            // Each simulated phone has its own (in-memory) plugins; it decides on offers by itself (see simOffer).
+            val shelf = PluginShelf(null, { pkg -> SlowedExecutor(spec.slowdown, ::clock, webRuntime(pkg)) })
+            val executors: Map<String, TaskExecutor> = shelf.withBuiltIns(ex.byKind.mapValues { (_, e) -> SlowedExecutor(spec.slowdown, ::clock, e) })
             val caps = {
-                val kinds = ex.kinds().filter { it != TaskKinds.FETCH || spec.internet }
+                val kinds = ex.kinds().filter { it != TaskKinds.FETCH || spec.internet } + shelf.kinds()
                 Capabilities(spec.cores, spec.ramMb, hasCamera = true, hasMic = true, batteryPct = spec.battery,
                     charging = false, netType = "sim", kinds = kinds)
             }
             Worker(net.node(spec.name), scope, secret, caps, executors, config, { log("SIM ${spec.name}: $it") }, ::clock)
-                .also { it.start() }
+                .also { w ->
+                    w.onPluginOffer = { pkg, from -> simOffer(spec, shelf, pkg, from) }
+                    w.start()
+                }
         }
+
+    /** A simulated phone's "user": runs the same checks as a real phone, then accepts (or, on Sim-Slow, declines). */
+    private fun simOffer(spec: SimSpec, shelf: PluginShelf, pkg: ByteArray, from: String) {
+        when (val c = shelf.check(pkg)) {
+            is PluginShelf.Check.Bad -> note("error", "${spec.name} rejected ${pluginLabel(c.name)} from $from: ${c.reason}")
+            is PluginShelf.Check.Ok -> if (spec.acceptsPlugins) {
+                shelf.install(pkg, trustPublisher = true)
+                note("plugin", "${spec.name} (simulated user) installed \"${c.pkg.manifest.name}\"")
+            } else {
+                note("warn", "${spec.name} (simulated user) declined \"${c.pkg.manifest.name}\": it will get none of its tasks")
+            }
+        }
+    }
 
     /** Simulator: switch a simulated phone's radio off (silently, like airplane mode) or back on. */
     fun simKill(name: String) = scope.launch {
@@ -227,6 +267,8 @@ object MeshEngine {
         executors = null
         live = null
         sentenceRecordedAt.clear()
+        offers.clear()
+        webPlugins.values.forEach { it.close() } // frees the WebViews; a plugin gets a new one on its next task
         role = null
         busy = null
         app.stopService(Intent(app, MeshService::class.java))
@@ -237,13 +279,17 @@ object MeshEngine {
     fun approve(id: String) = scope.launch { coordinator?.approve(NodeId(id)) }
     fun deny(id: String) = scope.launch { coordinator?.deny(NodeId(id)) }
 
-    private class SimSpec(val name: String, val slowdown: Double, val cores: Int, val ramMb: Long, val battery: Int, val internet: Boolean)
+    private class SimSpec(
+        val name: String, val slowdown: Double, val cores: Int, val ramMb: Long, val battery: Int, val internet: Boolean,
+        /** Its simulated user accepts plugin offers (one declines, to show that a phone without a plugin gets none of its tasks). */
+        val acceptsPlugins: Boolean = true,
+    )
 
     // Speeds mirror the spike's phones: one about as fast as the coordinator, one 1.5x and one 4x slower.
     private val SIM_SPECS = listOf(
         SimSpec("Sim-Fast", 1.0, 8, 8192, 82, internet = true),
         SimSpec("Sim-Mid", 1.5, 8, 4096, 64, internet = false),
-        SimSpec("Sim-Slow", 4.0, 8, 4096, 41, internet = false),
+        SimSpec("Sim-Slow", 4.0, 8, 4096, 41, internet = false, acceptsPlugins = false),
     )
     private val SIM_PHONES get() = SIM_SPECS.size
 
@@ -409,13 +455,101 @@ object MeshEngine {
         }
     }
 
-    /** Use case A. */
-    fun fractalJob(width: Int, height: Int, tilesX: Int, tilesY: Int, maxIter: Int) {
+    /**
+     * Use case A. [kind] = the built-in renderer, or a fractal plugin ("plugin.<id>", feature #5): same tiles, but each
+     * tile goes out in the plugin input format and only phones with that plugin installed get tasks.
+     */
+    fun fractalJob(width: Int, height: Int, tilesX: Int, tilesY: Int, maxIter: Int, kind: String = TaskKinds.MANDELBROT) {
         val tiles = Mandelbrot.tiles(width, height, tilesX, tilesY, maxIter = maxIter)
         fractalTiles = tiles
-        runUseCase("Fractal", Mandelbrot.job("fractal-${clock()}", tiles),
-            mapOf("width" to width, "height" to height)) { _, _ -> }
+        val id = "fractal-${clock()}"
+        val job = if (kind == TaskKinds.MANDELBROT) Mandelbrot.job(id, tiles) else MeshJob(id, kind, tiles.map(Mandelbrot::pluginInput))
+        runUseCase(if (kind == TaskKinds.MANDELBROT) "Fractal" else "Plugin job", job, mapOf("width" to width, "height" to height)) { _, _ -> }
     }
+
+    // ---------------- Feature #5: plugin marketplace ----------------
+
+    /** Another phone shared a plugin (mesh thread). Checked here first; only a plugin that passes is put to the user. */
+    private fun onPluginOffer(bytes: ByteArray, sharedBy: String) {
+        when (val c = plugins.check(bytes)) {
+            is PluginShelf.Check.Bad -> {
+                log("MESH plugin_rejected from=$sharedBy name=${c.name} reason=${c.reason.replace(' ', '_')}")
+                note("error", "Rejected ${pluginLabel(c.name)} from $sharedBy: ${c.reason}")
+            }
+            is PluginShelf.Check.Ok -> {
+                val m = c.pkg.manifest
+                if (c.installedVersion == m.version) return note("info", "$sharedBy shared \"${m.name}\": already installed here")
+                offers.removeAll { it.pkg.manifest.id == m.id }
+                offers += Offer(++offerSeq, bytes, sharedBy, c.pkg, c.trusted, c.installedVersion)
+                log("MESH plugin_offered from=$sharedBy id=${m.id} version=${m.version} publisher=${c.pkg.publisherFingerprint}")
+                note("plugin", "$sharedBy offers the plugin \"${m.name}\" (passed all checks): install it?")
+            }
+        }
+    }
+
+    private fun pluginLabel(name: String?) = if (name == null) "a plugin" else "the plugin \"$name\""
+
+    /** The user accepted (and so trusts the publisher fingerprint shown with the offer). */
+    fun acceptPlugin(offerId: Int) = scope.launch {
+        val o = offers.firstOrNull { it.id == offerId } ?: return@launch
+        offers.remove(o)
+        try {
+            val p = plugins.install(o.bytes, trustPublisher = true)
+            note("done", "Installed \"${p.manifest.name}\": this phone now offers it to the mesh")
+        } catch (e: Exception) {
+            note("error", "Could not install \"${o.pkg.manifest.name}\": ${e.message}")
+        }
+    }
+
+    fun declinePlugin(offerId: Int) = scope.launch {
+        val o = offers.firstOrNull { it.id == offerId } ?: return@launch
+        offers.remove(o)
+        note("info", "Declined \"${o.pkg.manifest.name}\": this phone won't run it")
+    }
+
+    fun removePlugin(id: String) = scope.launch {
+        val name = plugins.plugins().firstOrNull { it.manifest.id == id }?.manifest?.name ?: id
+        if (plugins.remove(id)) note("info", "Removed \"$name\": this phone gets no more of its tasks")
+    }
+
+    /** Shares an installed plugin on, exactly as received (the original publisher's signature stays valid). */
+    fun sharePlugin(id: String) = scope.launch {
+        val bytes = plugins.packageBytes(id) ?: return@launch
+        share(bytes, "\"${plugins.plugins().first { it.manifest.id == id }.manifest.name}\"")
+    }
+
+    /**
+     * Signs a catalog plugin with this phone's publisher key, installs it here (if it passes the same checks) and shares
+     * it. [tamper] = security demo: one byte of the code is changed AFTER signing, and the copy is only shared.
+     */
+    fun publishPlugin(id: String, tamper: Boolean) = scope.launch {
+        val item = catalog.firstOrNull { it.id == id } ?: return@launch
+        val bytes = try {
+            publisher.sign(id)
+        } catch (e: Exception) {
+            return@launch note("error", "Could not sign \"${item.name}\": ${e.message}")
+        }
+        if (tamper) {
+            bytes[bytes.size - 10] = (bytes[bytes.size - 10] + 1).toByte() // inside the code, which comes last
+            return@launch share(bytes, "a tampered copy of \"${item.name}\" (one byte changed after signing)")
+        }
+        plugins.trust(publisher.fingerprint) // this phone's own key
+        when (val c = plugins.check(bytes)) {
+            is PluginShelf.Check.Ok -> plugins.install(bytes, trustPublisher = true)
+            is PluginShelf.Check.Bad -> note("warn", "This phone rejects \"${item.name}\" too (${c.reason}); shared anyway, so every phone shows it checks for itself")
+        }
+        share(bytes, "\"${item.name}\" (signed by this phone)")
+    }
+
+    private suspend fun share(bytes: ByteArray, what: String) {
+        val n = node ?: return note("warn", "Start or join a mesh to share $what")
+        val sent = n.sharePlugin(bytes)
+        log("MESH plugin_share what=${what.replace(' ', '_')} bytes=${bytes.size} sent=$sent")
+        note(if (sent) "plugin" else "warn", if (sent) "Shared $what with the mesh" else "Not connected: could not share $what")
+    }
+
+    private fun pluginName(kind: String) =
+        plugins.plugins().firstOrNull { it.manifest.kind == kind }?.manifest?.name ?: kind.removePrefix(PLUGIN_PREFIX)
 
     /** Use case B. Each request map: {"type":"weather","latitude":..,"longitude":..,"place":..} or {"type":"internet_check"}. */
     fun gatewayJob(requests: List<Map<String, Any?>>) {
@@ -602,11 +736,12 @@ object MeshEngine {
             "type" to "task", "jobId" to jobId, "taskId" to item, "phone" to phone,
             "stage" to stage, "kind" to kind, "computeMs" to computeMs, "final" to final,
         )
-        val extra: Map<String, Any?> = when (kind) {
-            TaskKinds.MANDELBROT -> fractalTiles.getOrNull(item)?.let { t ->
+        val extra: Map<String, Any?> = when {
+            // Fractal plugins (feature #5) return tiles in the same format as the built-in renderer.
+            kind == TaskKinds.MANDELBROT || kind.startsWith(PLUGIN_PREFIX) -> fractalTiles.getOrNull(item)?.let { t ->
                 mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to output)
             } ?: emptyMap()
-            TaskKinds.FETCH, TaskKinds.LABEL -> mapOf("result" to output.decodeToString())
+            kind == TaskKinds.FETCH || kind == TaskKinds.LABEL -> mapOf("result" to output.decodeToString())
             else -> emptyMap()
         }
         emit(base + extra)
@@ -656,7 +791,23 @@ object MeshEngine {
             .put("runningTasks", held?.running ?: 0)
             .put("translationReady", executors?.speech?.translationAvailable ?: false)
             .put("translationDownloading", executors?.speech?.translationDownloading ?: false)
-            .put("myKinds", JSONArray(executors?.kinds() ?: emptyList<String>()))
+            .put("myKinds", JSONArray((executors?.kinds() ?: emptyList()) + plugins.kinds()))
+            .put("plugins", JSONArray(plugins.plugins().map { p ->
+                JSONObject().put("id", p.manifest.id).put("name", p.manifest.name).put("version", p.manifest.version)
+                    .put("description", p.manifest.description).put("kind", p.manifest.kind)
+                    .put("publisher", p.publisherFingerprint).put("bytes", p.wasm.size)
+                    .put("mine", p.publisherFingerprint == publisher.fingerprint)
+            }))
+            .put("pluginOffers", JSONArray(offers.map { o ->
+                JSONObject().put("offerId", o.id).put("id", o.pkg.manifest.id).put("name", o.pkg.manifest.name)
+                    .put("version", o.pkg.manifest.version).put("description", o.pkg.manifest.description)
+                    .put("publisher", o.pkg.publisherFingerprint).put("trusted", o.trusted).put("sharedBy", o.sharedBy)
+                    .put("bytes", o.pkg.wasm.size).put("installedVersion", o.installedVersion ?: JSONObject.NULL)
+            }))
+            .put("pluginCatalog", JSONArray(catalog.map { c ->
+                JSONObject().put("id", c.id).put("name", c.name).put("description", c.description).put("unsafeDemo", c.unsafeDemo)
+            }))
+            .put("publisherFingerprint", publisher.fingerprint)
             .put("log", log)
             .toString()
     }
@@ -673,6 +824,7 @@ object MeshEngine {
 
     private fun kindLabel(kind: String) = when (kind) {
         TaskKinds.MANDELBROT -> "fractal"
+        in plugins.kinds() -> "plugin \"${pluginName(kind)}\""
         TaskKinds.FETCH -> "shared internet"
         TaskKinds.LABEL -> "photo analysis"
         Interpreter.LISTEN -> "listening"
@@ -699,7 +851,10 @@ object MeshEngine {
         is CoordinatorEvent.JobCompleted -> null // the use case adds its own "finished in" line
         is CoordinatorEvent.NoCapablePhone -> "warn" to "Waiting: no phone can run ${kindLabel(e.kind)} right now"
         is CoordinatorEvent.PinFallback -> "warn" to "${e.pinTo} is gone: its ${kindLabel(e.kind)} stage moved to another phone"
+        is CoordinatorEvent.TaskFailed -> "error" to "Task ${e.taskId} failed on ${c.nameOf(e.node)}: ${e.error}"
+        is CoordinatorEvent.JobFailed -> "error" to "Job stopped: ${e.reason}"
     }
 
     const val TILES = 24
+    private const val PLUGIN_PREFIX = "plugin."
 }

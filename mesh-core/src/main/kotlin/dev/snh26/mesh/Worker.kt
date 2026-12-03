@@ -19,7 +19,9 @@ import dev.snh26.mesh.protocol.Pong
 import dev.snh26.mesh.protocol.Roster
 import dev.snh26.mesh.protocol.SubmitJob
 import dev.snh26.mesh.protocol.TaskAssign
+import dev.snh26.mesh.protocol.PluginOffer
 import dev.snh26.mesh.protocol.TaskCancel
+import dev.snh26.mesh.protocol.TaskFailed
 import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.protocol.Welcome
 import dev.snh26.mesh.security.MeshSecret
@@ -29,6 +31,7 @@ import dev.snh26.mesh.security.Wire
 import dev.snh26.mesh.transport.NodeId
 import dev.snh26.mesh.transport.Transport
 import dev.snh26.mesh.transport.TransportEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -63,6 +66,8 @@ class Worker(
     /** A job this phone submitted: an item finished / the job finished. */
     var onItemResult: (jobId: String, item: Int, output: ByteArray, phone: String) -> Unit = { _, _, _, _ -> }
     var onJobFinished: (jobId: String, error: String?) -> Unit = { _, _ -> }
+    /** Feature #5: another phone shared a plugin package. Not checked yet: the host checks it and asks its user. */
+    var onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> }
 
     /** The coordinator's last roster: who is in the mesh and, in order, who takes over. */
     var roster: Roster? = null
@@ -154,6 +159,14 @@ class Worker(
      * Feature #3: submit a job from this phone. Each finished item comes back via [onItemResult]. [items] = the job's own
      * numbers for [inputs] (after a failover only the missing ones are resent). False if not connected right now.
      */
+    /** Feature #5: shares a plugin package with the mesh (the coordinator passes it on). False if not connected. */
+    suspend fun sharePlugin(pkg: ByteArray): Boolean {
+        val c = coordinator ?: return false
+        if (state != State.ACTIVE) return false
+        send(c, PluginOffer(transport.localId.v), pkg)
+        return true
+    }
+
     suspend fun submit(jobId: String, stages: List<Stage>, items: List<Int>, inputs: List<ByteArray>): Boolean {
         val c = coordinator ?: return false
         if (state != State.ACTIVE) return false
@@ -326,6 +339,7 @@ class Worker(
             }
             is ItemResult -> return onItemResult(msg.jobId, msg.item, frame.payload, msg.phone)
             is JobFinished -> return onJobFinished(msg.jobId, msg.error)
+            is PluginOffer -> return onPluginOffer(frame.payload, msg.sharedBy)
             is Denied -> {
                 state = State.DENIED
                 lastError = "declined by the coordinator"
@@ -372,13 +386,27 @@ class Worker(
         if (key in running) return // a retry arrived while we're still computing it
         val mySession = session
         running[key] = scope.launch {
+            var failure: String? = null
             val out = slot.withLock {
                 // Queued behind another task, and meanwhile a copy finished elsewhere: don't waste the CPU.
                 if (key in cancelled || mySession != session) return@withLock null
                 val t0 = clock()
-                executor.execute(frame.payload) to (clock() - t0)
+                try {
+                    executor.execute(frame.payload) to (clock() - t0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // E.g. a plugin that crashed or ran too long. Only this task fails; the coordinator decides what next.
+                    failure = e.message ?: e.javaClass.simpleName
+                    null
+                }
             }
             running -= key
+            failure?.let { error ->
+                log("MESH task_failed job=${m.jobId} task=${m.taskId} kind=${m.kind} error=${error.replace(' ', '_')}")
+                if (mySession == session) send(from, TaskFailed(m.jobId, m.taskId, error.take(200)))
+                return@launch
+            }
             if (out == null) {
                 tasksSkipped++
                 return@launch

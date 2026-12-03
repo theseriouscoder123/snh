@@ -1,0 +1,1 @@
+{"name": "Never-ending renderer", "version": 1, "description": "Security demo: a signed, valid plugin whose code loops forever. The sandbox stops it at the time limit; the app keeps running.", "unsafeDemo": true}

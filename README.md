@@ -116,6 +116,7 @@ sequenceDiagram
 | Replay, reflection, cross-link replay | Sequence numbers in the nonce plus a 64-frame replay window per link; a direction byte; per-link keys |
 | Stranger with the code | The coordinator approves each phone, comparing a 4-digit code derived from the link key on both screens |
 | Gateway abuse | Typed requests, two HTTPS hosts, no redirects, 16 KB cap |
+| Malicious or tampered plugin | Signed packages (ECDSA P-256); every phone checks hash, signature and sandbox rules itself (no imports, memory cap) and asks its user, who confirms the publisher fingerprint. Plugins run in the WebView with no network or file access and a 10 s limit per task |
 | Data left on phones | Workers delete results on JobDone and drop all queued work when the coordinator leaves; the app shows what each phone holds |
 
 Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIONS.md).

@@ -102,7 +102,7 @@ object WasmBench {
  * Limitation found in the spike: a plugin stuck in a loop can't be interrupted here, only the whole WebView destroyed.
  */
 class WebViewWasm(private val ctx: Context, private val timeoutMs: Long = 120_000) {
-    private var view: WebView? = null
+    @Volatile private var view: WebView? = null
     private val calls = ConcurrentHashMap<Int, CompletableDeferred<Pair<ByteArray, Long>>>()
     private val seq = AtomicInteger()
 
@@ -163,6 +163,16 @@ class WebViewWasm(private val ctx: Context, private val timeoutMs: Long = 120_00
     }
 
     suspend fun close() = withContext(Dispatchers.Main) { view?.destroy(); view = null }
+
+    /** False once closed, or after its renderer was killed (a runaway plugin): then a new one is needed. */
+    val alive: Boolean get() = view != null
+
+    /** Same as [close], from any thread without waiting. */
+    fun closeLater() {
+        val v = view ?: return
+        view = null
+        android.os.Handler(android.os.Looper.getMainLooper()).post { v.destroy() }
+    }
 
     private companion object {
         const val PAGE = """<html><body><script>

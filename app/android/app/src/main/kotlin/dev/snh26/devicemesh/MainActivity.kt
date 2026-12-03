@@ -82,10 +82,19 @@ class MainActivity : FlutterActivity() {
                 "rttTest" -> { MeshEngine.rttTest(); result.success(null) }
                 "throughputTest" -> { MeshEngine.throughputTest(); result.success(null) }
                 "soakTest" -> { MeshEngine.soakTest(call.argument<Int>("minutes") ?: 10); result.success(null) }
+                "acceptPlugin" -> { MeshEngine.acceptPlugin(call.argument("offerId")!!); result.success(null) }
+                "declinePlugin" -> { MeshEngine.declinePlugin(call.argument("offerId")!!); result.success(null) }
+                "removePlugin" -> { MeshEngine.removePlugin(call.argument("id")!!); result.success(null) }
+                "sharePlugin" -> { MeshEngine.sharePlugin(call.argument("id")!!); result.success(null) }
+                "publishPlugin" -> {
+                    MeshEngine.publishPlugin(call.argument("id")!!, call.argument<Boolean>("tamper") ?: false)
+                    result.success(null)
+                }
                 "fractalJob" -> {
                     MeshEngine.fractalJob(
                         call.argument("width")!!, call.argument("height")!!,
                         call.argument("tilesX")!!, call.argument("tilesY")!!, call.argument("maxIter")!!,
+                        call.argument<String>("kind") ?: "mandelbrot",
                     )
                     result.success(null)
                 }

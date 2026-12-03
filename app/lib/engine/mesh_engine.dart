@@ -75,9 +75,22 @@ class MeshEngine {
   Future<void> soakTest({int minutes = 10}) => _methods.invokeMethod('soakTest', {'minutes': minutes});
 
   /// Use case A.
-  Future<void> fractalJob({int width = 600, int height = 600, int tilesX = 8, int tilesY = 8, int maxIter = 1500}) =>
+  /// [kind]: 'mandelbrot' (built in) or a fractal plugin's kind, e.g. 'plugin.julia' (feature #5).
+  Future<void> fractalJob(
+          {int width = 600, int height = 600, int tilesX = 8, int tilesY = 8, int maxIter = 1500, String kind = 'mandelbrot'}) =>
       _methods.invokeMethod('fractalJob',
-          {'width': width, 'height': height, 'tilesX': tilesX, 'tilesY': tilesY, 'maxIter': maxIter});
+          {'width': width, 'height': height, 'tilesX': tilesX, 'tilesY': tilesY, 'maxIter': maxIter, 'kind': kind});
+
+  /// Feature #5: answer a plugin offer (accepting also trusts its publisher), remove or share an installed plugin.
+  Future<void> acceptPlugin(int offerId) => _methods.invokeMethod('acceptPlugin', {'offerId': offerId});
+  Future<void> declinePlugin(int offerId) => _methods.invokeMethod('declinePlugin', {'offerId': offerId});
+  Future<void> removePlugin(String id) => _methods.invokeMethod('removePlugin', {'id': id});
+  Future<void> sharePlugin(String id) => _methods.invokeMethod('sharePlugin', {'id': id});
+
+  /// Sign a catalog plugin with this phone's key, install it here and share it. [tamper]: security demo, a copy
+  /// changed after signing is shared instead.
+  Future<void> publishPlugin(String id, {bool tamper = false}) =>
+      _methods.invokeMethod('publishPlugin', {'id': id, 'tamper': tamper});
 
   /// Use case B. Each request: {'type': 'weather', 'latitude', 'longitude', 'place'} or {'type': 'internet_check'}.
   Future<void> gatewayJob(List<Map<String, Object>> requests) =>

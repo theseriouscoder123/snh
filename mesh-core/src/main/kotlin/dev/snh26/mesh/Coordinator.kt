@@ -22,6 +22,8 @@ import dev.snh26.mesh.protocol.SubmitJob
 import dev.snh26.mesh.protocol.TaskResult
 import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.TaskCancel
+import dev.snh26.mesh.protocol.TaskFailed
+import dev.snh26.mesh.protocol.PluginOffer
 import dev.snh26.mesh.protocol.Welcome
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.security.Role
@@ -31,6 +33,7 @@ import dev.snh26.mesh.transport.NodeId
 import dev.snh26.mesh.transport.Transport
 import dev.snh26.mesh.transport.TransportEvent
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -69,7 +72,15 @@ data class MeshConfig(
     val takeoverStepMs: Long = 6_000,
     /** Before taking over, keep looking for the old coordinator this long: a dropped link alone isn't a dead coordinator. */
     val takeoverGraceMs: Long = 3_000,
+    /**
+     * A task that fails (throws) on this many different phones fails the whole job: then it's the code or the input,
+     * not the phone (e.g. a plugin that loops forever). Before that, it is retried on another phone.
+     */
+    val maxTaskFailures: Int = 2,
 )
+
+/** The job stopped because a task kept failing (see MeshConfig.maxTaskFailures). */
+class JobFailedException(message: String) : Exception(message)
 
 enum class NodeStatus { ALIVE, SUSPECT, DEAD }
 
@@ -98,6 +109,9 @@ sealed interface CoordinatorEvent {
     data class JoinDenied(val node: NodeId, override val at: Long) : CoordinatorEvent
     /** A pipeline stage was pinned to a phone that died: it now runs on any capable phone so the pipeline keeps going. */
     data class PinFallback(val kind: String, val pinTo: String, override val at: Long) : CoordinatorEvent
+    /** A task threw on [node] (e.g. a plugin crashed or timed out). */
+    data class TaskFailed(val taskId: Int, val kind: String, val node: NodeId, val error: String, override val at: Long) : CoordinatorEvent
+    data class JobFailed(val jobId: String, val reason: String, override val at: Long) : CoordinatorEvent
 }
 
 /**
@@ -230,6 +244,11 @@ class Coordinator(
     private val recovering = mutableMapOf<NodeId, MutableSet<Int>>()
     private val completedBy = mutableMapOf<NodeId, Int>()
     private val localSlot = Mutex()
+    /** Task -> phones it failed on (this job). Retries prefer other phones; see MeshConfig.maxTaskFailures. */
+    private val failedOn = mutableMapOf<Int, MutableSet<NodeId>>()
+
+    /** Feature #5: a worker shared a plugin package (passed on to the other phones automatically; the host asks its user). */
+    var onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> }
 
     // ---- Security state ----
     /** Fresh random salt per session: the session key differs every time, even with the same pairing code. */
@@ -399,7 +418,7 @@ class Coordinator(
         require(stages.isNotEmpty())
         val j = RunningJob(id, stages, onItemDone, onStage, itemIds)
         job = j
-        pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear()
+        pending.clear(); assignments.clear(); completedBy.clear(); recovering.clear(); warnedNoCapable.clear(); failedOn.clear()
         workers.values.forEach { it.inFlight.clear() }
         local?.let { workers[transport.localId]?.caps = it.caps() } // e.g. internet may have come or gone
         val capable = stages.joinToString(",") { st -> "${st.kind}:${workers.values.count { canRun(it, st.kind) }}" }
@@ -562,6 +581,12 @@ class Coordinator(
             }
             is TaskResult -> onResult(from, m, frame.payload)
             is SubmitJob -> runSubmitted(from, m, Blobs.decode(frame.payload))
+            is TaskFailed -> if (m.jobId == job?.id) onFailed(from, m.taskId, m.error)
+            is PluginOffer -> {
+                // The authenticated sender's name, not the one it claims in the message.
+                onPluginOffer(frame.payload, nameOf(from))
+                passOnPlugin(frame.payload, nameOf(from), except = from)
+            }
             is Pong -> {
                 seen(w) // any authenticated frame proves the phone is alive, not just heartbeats
                 pings[m.seq]?.complete(Unit)
@@ -588,6 +613,16 @@ class Coordinator(
             }
             send(owner, Frame(JobFinished(m.jobId, error)))
         }
+    }
+
+    /** Feature #5: shares a plugin package from this (coordinator) phone with every admitted phone. Returns how many. */
+    suspend fun sharePlugin(pkg: ByteArray): Int = passOnPlugin(pkg, localName, except = null)
+
+    private suspend fun passOnPlugin(pkg: ByteArray, sharedBy: String, except: NodeId?): Int {
+        val to = workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD && it.id != except }
+        to.forEach { send(it.id, Frame(PluginOffer(sharedBy), pkg)) }
+        log("MESH plugin_shared by=$sharedBy to=${to.size} bytes=${pkg.size}")
+        return to.size
     }
 
     private var lastRosterAt = -1L
@@ -758,7 +793,10 @@ class Coordinator(
         val j = job ?: return
         for (t in pending.toList()) {
             val kind = j.kindOf(t)
-            val candidates = candidatesFor(j, t)
+            val candidates = candidatesFor(j, t).let { all ->
+                val bad = failedOn[t] ?: return@let all
+                all.filter { it.id !in bad }.ifEmpty { all } // a retry goes to another phone if there is one
+            }
             val surveyPin = j.itemPins[j.itemOf(t)]
             if (surveyPin != null && workers[NodeId(surveyPin)]?.status != NodeStatus.ALIVE &&
                 workers[NodeId(surveyPin)]?.status != NodeStatus.SUSPECT
@@ -838,11 +876,23 @@ class Coordinator(
         val compute = local ?: return
         val executor = compute.executors[j.kindOf(taskId)] ?: return
         scope.launch {
+            var failure: String? = null
             val out = localSlot.withLock {
                 val input = j.inputs[taskId]
                 if (job !== j || taskId in j.done || input == null) return@withLock null
                 val t0 = clock()
-                executor.execute(input) to (clock() - t0)
+                try {
+                    executor.execute(input) to (clock() - t0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = e.message ?: e.javaClass.simpleName
+                    null
+                }
+            }
+            failure?.let { error ->
+                if (job === j) onFailed(transport.localId, taskId, error)
+                return@launch
             }
             if (out == null) {
                 workers[transport.localId]?.inFlight?.remove(taskId)
@@ -851,6 +901,39 @@ class Coordinator(
             }
             onResult(transport.localId, TaskResult(j.id, taskId, out.second), out.first)
         }
+    }
+
+    /** A task threw on [from]. Retried on another phone, unless it already failed on [MeshConfig.maxTaskFailures] phones. */
+    private suspend fun onFailed(from: NodeId, taskId: Int, error: String) {
+        val j = job ?: return
+        if (taskId in j.done || j.itemOf(taskId) !in 0 until j.items) return
+        workers[from]?.inFlight?.remove(taskId)
+        assignments[taskId]?.removeAll { it.node == from }
+        val phones = failedOn.getOrPut(taskId) { mutableSetOf() }.apply { add(from) }
+        record(CoordinatorEvent.TaskFailed(taskId, j.kindOf(taskId), from, error, clock()))
+        log("MESH task_failed job=${j.id} task=$taskId node=$from failures=${phones.size} error=${error.replace(' ', '_')}")
+        if (phones.size >= config.maxTaskFailures) return fail(j, "task $taskId failed on ${phones.size} phones: $error")
+        if (assignments[taskId].isNullOrEmpty()) {
+            assignments.remove(taskId)
+            if (taskId !in pending) pending.addFirst(taskId)
+        }
+        dispatch()
+    }
+
+    /** Stops [j] with an error: copies in flight are cancelled, workers drop its data, the caller gets [JobFailedException]. */
+    private suspend fun fail(j: RunningJob, reason: String) {
+        for ((t, copies) in assignments) copies.forEach { a ->
+            if (workers[a.node]?.isLocal == false) send(a.node, Frame(TaskCancel(j.id, t)))
+        }
+        assignments.clear()
+        pending.clear()
+        workers.values.forEach { it.inFlight.clear() }
+        record(CoordinatorEvent.JobFailed(j.id, reason, clock()))
+        log("MESH job_failed job=${j.id} reason=${reason.replace(' ', '_')}")
+        workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(JobDone(j.id))) }
+        job = null
+        j.finished.completeExceptionally(JobFailedException(reason))
+        jobSlot.unlock()
     }
 
     private suspend fun tick() {

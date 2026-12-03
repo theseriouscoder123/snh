@@ -307,3 +307,29 @@ FakeNetwork (40 ms ± 10 ms links), one coordinator plus 3 workers, approval on,
 
 Real phones: not yet run. Demo B plan: start a fractal on a worker, put the coordinator in airplane mode, watch the
 mesh re-form and the image finish. Measure with `failover_rejoin_ms` (BENCH, on each worker).
+
+## Feature #5 — plugin marketplace (3 Dec 2026)
+
+**env=fake** (JVM, FakeNetwork, plugins run in Chicory), `PluginMarketTest`, 9 tests:
+- Julia plugin shared by a worker reached the other 3 phones (not echoed back). 2 accepted, 1 declined. An 8-tile job
+  ran only on the phones that accepted it (`ran={C=3, A=2, B=3, D=0}`) and the image is byte-identical to a Kotlin
+  reference renderer.
+- Runaway plugin (1.5 s limit in the test): job stopped with "task 0 failed on 2 phones: plugin ran longer than 1500 ms
+  and was stopped"; each phone ran it once; the next job finished normally. A worker that submitted the job got the
+  same error.
+- Rejected before the user is asked: one byte of code changed (hash mismatch); code and hash changed (signature);
+  plugin asking for `env.http_get`; older version; same id from another publisher; id `../../evil`; a package changed on
+  disk (dropped at load).
+
+**env=sim** (emulator `DeviceMesh_API_36.1`, simulator mode, plugins in the WebView, 3 simulated phones; simulated
+phones run on the emulator's CPU and share its WebView, so times are not real measurements):
+- Publisher key created in the Android Keystore. Julia published and shared: Sim-Fast and Sim-Mid installed it,
+  Sim-Slow's simulated user declined. 64-tile Julia job (Quick): 3,512 ms the first time, 710 ms the second; Sim-Slow
+  got no tiles.
+- Tampered copy and network-asking plugin: rejected by all 3 simulated phones with the reason shown in the timeline.
+- Never-ending plugin: tasks stopped at the 10 s limit (renderer killed), job stopped after ~20 s with "task 1 failed on
+  2 phones: plugin ran longer than 10000 ms and was stopped". The app kept running (same process), and the next Julia
+  job ran on a fresh WebView.
+
+Real phones: not yet run. Demo D plan: publish Julia on one phone, accept on two, decline on one, render; then the
+tampered copy and the never-ending plugin.

@@ -7,6 +7,7 @@ import '../widgets/common.dart';
 import '../widgets/mesh_view.dart';
 import 'diagnostics_screen.dart';
 import 'fractal_screen.dart';
+import 'plugins_screen.dart';
 import 'gateway_screen.dart';
 import 'interpreter_screen.dart';
 import 'sensing_screen.dart';
@@ -72,6 +73,7 @@ class SessionScreen extends StatelessWidget {
           ),
         ),
       for (final p in state.pendingJoins) _JoinRequest(p, engine),
+      for (final o in state.pluginOffers) PluginOfferCard(o, engine),
       Text('Live mesh (${state.workers.length} phones)', style: titleStyle),
       if (state.workers.length <= 1)
         const Padding(
@@ -125,6 +127,17 @@ class SessionScreen extends StatelessWidget {
         enabled: idle,
         open: () => SensingScreen(engine: engine, simulated: state.simulated),
       ),
+      _UseCase(
+        icon: Icons.extension,
+        title: 'Plugins',
+        subtitle: 'New abilities shared phone to phone: signed, sandboxed, installed only with consent',
+        hint: state.plugins.isEmpty
+            ? 'No plugins on this phone yet'
+            : '${state.plugins.length} installed here · '
+                '${[for (final w in alive) if (w.kinds.any((k) => k.startsWith('plugin.'))) w].length} phones have plugins',
+        enabled: true,
+        open: () => PluginsScreen(engine: engine, initial: state),
+      ),
       const SizedBox(height: 16),
       Row(children: [
         Expanded(child: Text('Timeline', style: titleStyle)),
@@ -151,6 +164,7 @@ class SessionScreen extends StatelessWidget {
 
   List<Widget> _worker(BuildContext context) => [
         _WorkerStatusCard(state),
+        for (final o in state.pluginOffers) PluginOfferCard(o, engine),
         _AbilitiesCard(state, engine),
         // Feature #3: any phone can start a job, not only the coordinator. If the coordinator is lost on the way, the
         // job pauses and finishes with whichever phone takes over.
@@ -162,6 +176,14 @@ class SessionScreen extends StatelessWidget {
           warn: state.workerState != WorkerJoinState.active,
           enabled: state.busy == null && state.workerState == WorkerJoinState.active,
           open: () => FractalScreen(engine: engine),
+        ),
+        _UseCase(
+          icon: Icons.extension,
+          title: 'Plugins',
+          subtitle: 'Install, share or publish abilities for the mesh',
+          hint: '${state.plugins.length} installed on this phone',
+          enabled: true,
+          open: () => PluginsScreen(engine: engine, initial: state),
         ),
         ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
         ListTile(
@@ -197,6 +219,7 @@ class _AbilitiesCard extends StatelessWidget {
         'translate.en-hi' => 'translate en→hi',
         'speak.hi' => 'speaks Hindi',
         'speak.en' => 'speaks English',
+        _ when k.startsWith('plugin.') => 'plugin ${k.substring(7)}',
         _ => k,
       };
 

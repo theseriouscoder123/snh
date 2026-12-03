@@ -1,0 +1,1 @@
+{"name": "Sneaky renderer", "version": 1, "description": "Security demo: asks the host for network access. Every phone rejects it before anyone is asked.", "unsafeDemo": true}

@@ -35,6 +35,7 @@ Add a row **the moment** something is introduced.
 | Chicory runtime (Dylibso) | 1.7.5 | Feature #5: pure-Java WebAssembly runtime; validates plugins on phones and runs them in JVM tests | Apache-2.0 | mesh-core |
 | Chicory wabt (`wat2wasm` in pure Java) | 1.7.5 | Feature #5: compiles plugin sources (`.wat`) to `.wasm`, build and tests only (not shipped) | Apache-2.0 | mesh-core (test) |
 | Android System WebView (platform component) | per phone | Feature #5: runs WebAssembly plugins JIT-compiled, sandboxed (no network/files, no imports) | Platform component | app |
+| Android Keystore (platform component) | per phone | Feature #5: holds each phone's plugin publisher key (ECDSA P-256), which never leaves the phone | Platform component | app |
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |

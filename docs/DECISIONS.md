@@ -4,6 +4,36 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-015 — Plugin marketplace: share over the mesh, every phone checks for itself, consent by publisher fingerprint
+**Date:** 3 Dec 2026
+**Decision:** Feature #5, built on D-013.
+- *Sharing:* a plugin package (manifest + WebAssembly + ECDSA P-256 signature) travels as a `PluginOffer` frame inside
+  the existing encrypted links: worker → coordinator, which passes it to every other phone with the sender's
+  authenticated name. Any phone can share a plugin it has, unchanged, so the original publisher's signature stays valid.
+- *Checks on every phone (`PluginShelf.check`), before the user sees anything:* well-formed package and a plain id (it
+  becomes a file name); code matches the manifest hash; valid signature; sandbox rules (no imports, required exports,
+  memory maximum ≤ 16 MiB); no downgrade; no replacing a plugin from a different publisher. The relaying phones,
+  including the coordinator, are not trusted.
+- *Consent:* a plugin that passes is shown with what was checked and its publisher fingerprint. Installing trusts that
+  publisher (shown as "new publisher: compare with the publisher's screen"). Later versions from a trusted publisher
+  still ask. Declining means the phone never advertises the ability, so the scheduler sends it none of those tasks.
+- *Ability:* an installed plugin adds the task kind `plugin.<id>` to the phone's capabilities (sent with every
+  heartbeat), so scheduling needs no new code. Removing it takes the kind away again.
+- *Publishing:* each phone has its own publisher key in the Android Keystore (never leaves the phone, not in the repo).
+  For the demo, the catalog is the plugins built into the app (`plugins/*/plugin.wat`): any phone can sign and share
+  them. Plugins: Mandelbrot (same picture as the built-in renderer), Julia set (a fractal the app itself cannot draw,
+  so the new ability is visible), plus two security demos (one asks for network access, one never stops).
+- *Failing tasks:* a task that throws (e.g. a plugin crashed or ran over its 10 s limit) is reported with `TaskFailed`
+  and retried on another phone. If it fails on 2 different phones (`MeshConfig.maxTaskFailures`), the job stops with
+  that error: then it's the code, not the phone. Before this, an executor exception was not handled.
+**Measured:** env=fake: Julia job (8 tiles) on the phones that accepted it, byte-identical to a Kotlin reference; the
+phone that declined ran 0 tiles. Runaway plugin: job stopped after 2 phones with "plugin ran longer than … ms", and the
+next job ran normally. env=sim (emulator): see RESULTS.md.
+**Trade-offs:** A plugin's input format is fixed for now: every plugin is a fractal-tile renderer (same input as the
+Mandelbrot plugin). Trust is per publisher key, with no revocation list. A phone joining after a share doesn't get the
+offer (share again). In simulator mode the simulated phones share this phone's WebView, so a runaway plugin stops all
+of them at once.
+
 ## D-014 — Failover: roster with a line of succession, takeover in turn, jobs from any phone
 **Date:** 2 Dec 2026
 **Decision:** Feature #3. The coordinator is no longer a single point of failure.

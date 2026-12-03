@@ -55,6 +55,111 @@ class WorkerInfo {
 
 enum MeshRole { coordinator, worker }
 
+/// Feature #5: a plugin installed on this phone.
+class InstalledPlugin {
+  const InstalledPlugin({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.description,
+    required this.kind,
+    required this.publisher,
+    required this.bytes,
+    this.mine = false,
+  });
+
+  final String id;
+  final String name;
+  final int version;
+  final String description;
+
+  /// The ability it adds, e.g. 'plugin.julia'.
+  final String kind;
+
+  /// Publisher key fingerprint, e.g. '3F9A-12C4-77B0-E2D1'.
+  final String publisher;
+
+  /// Size of its WebAssembly code.
+  final int bytes;
+
+  /// Published (signed) by this phone.
+  final bool mine;
+
+  factory InstalledPlugin.fromJson(Map<String, dynamic> j) => InstalledPlugin(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        version: j['version'] as int? ?? 1,
+        description: j['description'] as String? ?? '',
+        kind: j['kind'] as String,
+        publisher: j['publisher'] as String? ?? '',
+        bytes: j['bytes'] as int? ?? 0,
+        mine: j['mine'] as bool? ?? false,
+      );
+}
+
+/// Feature #5: a plugin another phone shared. It already passed this phone's checks; the user decides.
+class PluginOffer {
+  const PluginOffer({
+    required this.offerId,
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.description,
+    required this.publisher,
+    required this.trusted,
+    required this.sharedBy,
+    required this.bytes,
+    this.installedVersion,
+  });
+
+  final int offerId;
+  final String id;
+  final String name;
+  final int version;
+  final String description;
+  final String publisher;
+
+  /// This phone already trusts the publisher (installed something from it before).
+  final bool trusted;
+  final String sharedBy;
+  final int bytes;
+
+  /// Set when this is an update of an installed plugin.
+  final int? installedVersion;
+
+  factory PluginOffer.fromJson(Map<String, dynamic> j) => PluginOffer(
+        offerId: j['offerId'] as int,
+        id: j['id'] as String,
+        name: j['name'] as String,
+        version: j['version'] as int? ?? 1,
+        description: j['description'] as String? ?? '',
+        publisher: j['publisher'] as String? ?? '',
+        trusted: j['trusted'] as bool? ?? false,
+        sharedBy: j['sharedBy'] as String? ?? '',
+        bytes: j['bytes'] as int? ?? 0,
+        installedVersion: j['installedVersion'] as int?,
+      );
+}
+
+/// Feature #5: a plugin built into the app that this phone can sign and publish.
+class CatalogPlugin {
+  const CatalogPlugin({required this.id, required this.name, required this.description, this.unsafeDemo = false});
+
+  final String id;
+  final String name;
+  final String description;
+
+  /// A security demo (meant to be rejected or stopped), not a useful plugin.
+  final bool unsafeDemo;
+
+  factory CatalogPlugin.fromJson(Map<String, dynamic> j) => CatalogPlugin(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        description: j['description'] as String? ?? '',
+        unsafeDemo: j['unsafeDemo'] as bool? ?? false,
+      );
+}
+
 /// One line of the coordinator's event timeline (joins, suspects, deaths, migrations, backups, jobs).
 class TimelineEntry {
   const TimelineEntry({required this.seconds, required this.type, required this.text});
@@ -129,6 +234,10 @@ class MeshState {
     this.heldResults = 0,
     this.heldBytes = 0,
     this.runningTasks = 0,
+    this.plugins = const [],
+    this.pluginOffers = const [],
+    this.pluginCatalog = const [],
+    this.publisherFingerprint = '',
   });
 
   final MeshRole? role;
@@ -172,6 +281,12 @@ class MeshState {
   final int heldBytes;
   final int runningTasks;
 
+  /// Feature #5: installed plugins, offers waiting for an answer, what this phone can publish, and its publisher key.
+  final List<InstalledPlugin> plugins;
+  final List<PluginOffer> pluginOffers;
+  final List<CatalogPlugin> pluginCatalog;
+  final String publisherFingerprint;
+
   bool get running => role != null;
 
   factory MeshState.fromJson(Map<String, dynamic> j) => MeshState(
@@ -204,6 +319,16 @@ class MeshState {
         heldResults: j['heldResults'] as int? ?? 0,
         heldBytes: j['heldBytes'] as int? ?? 0,
         runningTasks: j['runningTasks'] as int? ?? 0,
+        plugins: [
+          for (final p in (j['plugins'] as List? ?? const [])) InstalledPlugin.fromJson(Map<String, dynamic>.from(p as Map)),
+        ],
+        pluginOffers: [
+          for (final p in (j['pluginOffers'] as List? ?? const [])) PluginOffer.fromJson(Map<String, dynamic>.from(p as Map)),
+        ],
+        pluginCatalog: [
+          for (final p in (j['pluginCatalog'] as List? ?? const [])) CatalogPlugin.fromJson(Map<String, dynamic>.from(p as Map)),
+        ],
+        publisherFingerprint: j['publisherFingerprint'] as String? ?? '',
       );
 }
 

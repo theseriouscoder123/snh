@@ -33,6 +33,8 @@ class MeshNode(
     private val localCaps: () -> Capabilities = caps,
     /** This (worker) phone was admitted again after losing the coordinator, [outageMs] later. */
     private val onRejoined: (outageMs: Long) -> Unit = {},
+    /** Feature #5: another phone shared a plugin package with the mesh (not checked yet: the host checks and asks). */
+    private val onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> },
 ) {
     val name: String get() = transport.localId.v
 
@@ -48,6 +50,7 @@ class MeshNode(
             term = term, preApproved = preApproved,
         ).also {
             coordinator = it
+            it.onPluginOffer = onPluginOffer
             it.start()
         }
 
@@ -59,8 +62,15 @@ class MeshNode(
             scope.launch { owned.values.toList().forEach { dispatch(it) } } // (re)send jobs to the new coordinator
         }
         w.onItemResult = { id, item, out, phone -> owned[id]?.let { record(it, item, out, phone) } }
+        w.onPluginOffer = onPluginOffer
         w.onJobFinished = { id, error -> if (error != null) owned[id]?.done?.completeExceptionally(IllegalStateException(error)) }
         w.start()
+    }
+
+    /** Feature #5: shares a plugin package with every other phone in the mesh. False if not connected. */
+    suspend fun sharePlugin(pkg: ByteArray): Boolean {
+        coordinator?.let { it.sharePlugin(pkg); return true }
+        return worker?.sharePlugin(pkg) ?: false
     }
 
     /** Worker -> coordinator. The phones from the old roster are let in without approval: they were already approved. */
