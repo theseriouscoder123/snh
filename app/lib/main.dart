@@ -4,6 +4,7 @@ import 'engine/mesh_engine.dart';
 import 'engine/models.dart';
 import 'screens/session_screen.dart';
 import 'screens/setup_screen.dart';
+import 'screens/trust_screen.dart';
 
 void main() {
   // Needed before main() touches a platform channel (JobHistory starts listening right away).
@@ -26,6 +27,19 @@ class DeviceMeshApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
       darkTheme: ThemeData(colorSchemeSeed: Colors.teal, brightness: Brightness.dark, useMaterial3: true),
       home: _Root(engine: engine),
+      // Feature #9: on every screen, a red bar while the mesh is using this phone's microphone or camera.
+      builder: (context, child) => StreamBuilder<MeshState>(
+        stream: engine.states,
+        builder: (context, snap) {
+          final inUse = snap.data?.inUse ?? const <String>[];
+          if (inUse.isEmpty) return child!;
+          return Column(children: [
+            SafeArea(bottom: false, child: InUseBanner(inUse)),
+            // The bar already covers the status bar area: the screen below shouldn't pad for it again.
+            Expanded(child: MediaQuery.removePadding(context: context, removeTop: true, child: child!)),
+          ]);
+        },
+      ),
     );
   }
 }

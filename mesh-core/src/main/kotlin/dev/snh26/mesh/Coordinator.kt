@@ -112,6 +112,9 @@ sealed interface CoordinatorEvent {
     /** A task threw on [node] (e.g. a plugin crashed or timed out). */
     data class TaskFailed(val taskId: Int, val kind: String, val node: NodeId, val error: String, override val at: Long) : CoordinatorEvent
     data class JobFailed(val jobId: String, val reason: String, override val at: Long) : CoordinatorEvent
+    data class Banned(val node: NodeId, val name: String, override val at: Long) : CoordinatorEvent
+    /** A phone paused or resumed sharing (its owner's trust settings, feature #9). [reason] null = resumed. */
+    data class Paused(val name: String, val reason: String?, override val at: Long) : CoordinatorEvent
 }
 
 /**
@@ -172,6 +175,8 @@ class Coordinator(
     val term: Int = 1,
     /** Phones admitted by the previous coordinator (from its roster): let back in without another approval tap. */
     preApproved: Set<String> = emptySet(),
+    /** Feature #9: phones the user removed (from the previous coordinator's roster): never let back in. */
+    preBanned: Set<String> = emptySet(),
 ) {
     private class WorkerState(
         val id: NodeId,
@@ -283,6 +288,9 @@ class Coordinator(
     private val pendingJoins = linkedMapOf<NodeId, PendingJoin>()
     /** Names approved this session: a phone that drops off and reconnects is re-admitted without another tap. */
     private val approvedNames = preApproved.toMutableSet()
+    /** Feature #9: names removed by the user this session (passed on in the roster, so failover keeps them out). */
+    private val banned = preBanned.toMutableSet()
+    val bannedNames: Set<String> get() = banned
 
     fun pendingJoins(): List<PendingJoin> = pendingJoins.values.toList()
 
@@ -531,6 +539,13 @@ class Coordinator(
     }
 
     private suspend fun onHello(from: NodeId, m: Hello) {
+        if (m.node in banned) {
+            record(CoordinatorEvent.Rejected(from, "${m.node} was removed from this mesh", clock()))
+            log("MESH reject peer=$from name=${m.node} reason=banned")
+            send(from, Frame(Denied))
+            links[from]?.let { closeLater(from, it) }
+            return
+        }
         // Already admitted and alive: just a repeated JOIN. A DEAD entry coming back goes through admission again.
         if (workers[from]?.status?.let { it != NodeStatus.DEAD } == true) return register(from, m.caps, m.node)
         val code = links[from]?.link?.verifyCode ?: return
@@ -558,6 +573,25 @@ class Coordinator(
         record(CoordinatorEvent.JoinDenied(node, clock()))
         log("MESH join_denied node=$node")
         send(node, Frame(Denied))
+        links[node]?.let { closeLater(node, it) }
+    }
+
+    /**
+     * Feature #9: the user removes a phone (admitted or waiting). It is told it was declined, its tasks move to other
+     * phones, and it can't rejoin this session, not even after a failover (the ban travels in the roster).
+     */
+    suspend fun ban(node: NodeId) {
+        val name = workers[node]?.takeIf { !it.isLocal }?.name ?: pendingJoins[node]?.name ?: return
+        banned += name
+        approvedNames -= name
+        pendingJoins.remove(node)
+        record(CoordinatorEvent.Banned(node, name, clock()))
+        log("MESH banned node=$node name=$name")
+        send(node, Frame(Denied))
+        if (workers[node] != null) {
+            markDead(node, "removed_by_user")
+            workers.remove(node)
+        }
         links[node]?.let { closeLater(node, it) }
     }
 
@@ -653,7 +687,7 @@ class Coordinator(
         val successors = Succession.order(admitted.filter { it.status == NodeStatus.ALIVE }.map {
             Succession.Candidate(it.name, it.caps.cpuCores, it.caps.ramMb, it.caps.batteryPct, it.caps.charging)
         })
-        val r = Frame(Roster(term, localName, successors))
+        val r = Frame(Roster(term, localName, successors, banned.toList()))
         admitted.forEach { send(it.id, r) }
     }
 
@@ -698,7 +732,11 @@ class Coordinator(
             return
         }
         if (name != null) w.name = name
-        val kindsChanged = w.caps.kinds.toSet() != caps.kinds.toSet()
+        val kindsChanged = w.caps.kinds.toSet() != caps.kinds.toSet() || w.caps.paused != caps.paused
+        if (w.caps.paused != caps.paused) {
+            record(CoordinatorEvent.Paused(w.name, caps.paused, now))
+            log("MESH paused node=$from reason=${caps.paused?.replace(' ', '_')}")
+        }
         w.caps = caps
         w.lastSeen = now
         if (kindsChanged) log("MESH capabilities_changed node=$from kinds=${caps.kinds.joinToString(",")}")
@@ -781,8 +819,8 @@ class Coordinator(
 
     private fun estimateMs(w: WorkerState, kind: String) = w.avgMs[kind] ?: fallbackMs(kind)
 
-    /** Capability negotiation: a phone only gets tasks of kinds it currently advertises. */
-    private fun canRun(w: WorkerState, kind: String) = w.status == NodeStatus.ALIVE && kind in w.caps.kinds
+    /** Capability negotiation: a phone only gets tasks of kinds it currently advertises, and none while paused (#9). */
+    private fun canRun(w: WorkerState, kind: String) = w.status == NodeStatus.ALIVE && kind in w.caps.kinds && w.caps.paused == null
 
     /**
      * Phones allowed to run task [t]: capable ones, narrowed to the pinned phone if the stage is pinned. A pinned phone
@@ -911,6 +949,7 @@ class Coordinator(
         val kind = j.kindOf(t)
         return workers.values.filter { it.status != NodeStatus.DEAD }.map { w ->
             val blocked = when {
+                w.caps.paused != null -> "paused: ${w.caps.paused}"
                 kind !in w.caps.kinds -> "can't run $kind"
                 w.status == NodeStatus.SUSPECT -> "not responding"
                 failedOn[t]?.contains(w.id) == true -> "this task failed there"
@@ -1007,7 +1046,8 @@ class Coordinator(
         // The coordinator's own phone has no heartbeat, so re-read its capabilities here (e.g. it just got internet).
         if (local != null) workers[transport.localId]?.let { me ->
             val caps = local.caps()
-            val changed = caps.kinds.toSet() != me.caps.kinds.toSet()
+            val changed = caps.kinds.toSet() != me.caps.kinds.toSet() || caps.paused != me.caps.paused
+            if (caps.paused != me.caps.paused) record(CoordinatorEvent.Paused(me.name, caps.paused, now))
             me.caps = caps
             if (changed) {
                 log("MESH capabilities_changed node=${me.id} kinds=${caps.kinds.joinToString(",")}")

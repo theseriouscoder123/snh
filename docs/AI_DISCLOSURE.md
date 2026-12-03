@@ -35,6 +35,10 @@ Add a row **the moment** something is introduced.
 | Chicory runtime (Dylibso) | 1.7.5 | Feature #5: pure-Java WebAssembly runtime; validates plugins on phones and runs them in JVM tests | Apache-2.0 | mesh-core |
 | Chicory wabt (`wat2wasm` in pure Java) | 1.7.5 | Feature #5: compiles plugin sources (`.wat`) to `.wasm`, build and tests only (not shipped) | Apache-2.0 | mesh-core (test) |
 | Android System WebView (platform component) | per phone | Feature #5: runs WebAssembly plugins JIT-compiled, sandboxed (no network/files, no imports) | Platform component | app |
+| qr_flutter | 4.1.0 | Feature #7: draws the join QR code on the coordinator's screen | BSD-3-Clause | app |
+| qr (Dart, used by qr_flutter) | 3.0.3 | QR code encoding | BSD-3-Clause | app |
+| mobile_scanner | 7.5.0 | Feature #7: scans the join QR code with the camera | BSD-3-Clause | app |
+| Google ML Kit Barcode Scanning (bundled model, via mobile_scanner) | 17.3.0 | On-device QR decoding, offline | ML Kit Terms of Service (free) | app |
 | Android Keystore (platform component) | per phone | Feature #5: holds each phone's plugin publisher key (ECDSA P-256), which never leaves the phone | Platform component | app |
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |

@@ -15,6 +15,9 @@ import dev.snh26.mesh.MeshConfig
 import dev.snh26.mesh.NodeStatus
 import dev.snh26.mesh.MeshNode
 import dev.snh26.mesh.Why
+import dev.snh26.mesh.ActivityLog
+import dev.snh26.mesh.TrustPolicy
+import dev.snh26.mesh.dutyCycled
 import dev.snh26.mesh.Worker
 import dev.snh26.mesh.LiveInterpreter
 import dev.snh26.mesh.job.Interpreter
@@ -106,8 +109,49 @@ object MeshEngine {
     private val offers = mutableListOf<Offer>()
     private var offerSeq = 0
 
+    // ---- Feature #9: trust controls ----
+    /** What this phone's owner allows (kept across sessions). Read on every heartbeat, so changes apply within a second. */
+    @Volatile private var trust = TrustPolicy()
+    /** "What ran on my phone": every task executed here this session. */
+    private var activity = ActivityLog(::clock)
+    private var lastPaused: String? = null
+
+    private fun prefs() = app.getSharedPreferences("trust", Context.MODE_PRIVATE)
+
+    private fun loadTrust() = prefs().let { p ->
+        TrustPolicy(
+            pausedByUser = p.getBoolean("pausedByUser", false),
+            batteryFloorPct = p.getInt("batteryFloorPct", 15),
+            chargingOnly = p.getBoolean("chargingOnly", false),
+            cpuCapPct = p.getInt("cpuCapPct", 100),
+        )
+    }
+
+    /** The owner changed the trust settings (Flutter). Takes effect at the next heartbeat. */
+    fun setTrust(m: Map<String, Any?>) {
+        val t = TrustPolicy(
+            pausedByUser = m["pausedByUser"] as? Boolean ?: trust.pausedByUser,
+            batteryFloorPct = (m["batteryFloorPct"] as? Number)?.toInt() ?: trust.batteryFloorPct,
+            chargingOnly = m["chargingOnly"] as? Boolean ?: trust.chargingOnly,
+            cpuCapPct = (m["cpuCapPct"] as? Number)?.toInt() ?: trust.cpuCapPct,
+        )
+        trust = t
+        prefs().edit().putBoolean("pausedByUser", t.pausedByUser).putInt("batteryFloorPct", t.batteryFloorPct)
+            .putBoolean("chargingOnly", t.chargingOnly).putInt("cpuCapPct", t.cpuCapPct).apply()
+        log("MESH trust paused_by_user=${t.pausedByUser} floor=${t.batteryFloorPct} charging_only=${t.chargingOnly} cap=${t.cpuCapPct}")
+    }
+
+    /** Android's thermal status (0 none … 6 shutdown); 0 where the API doesn't exist. */
+    private fun thermal(): Int = if (android.os.Build.VERSION.SDK_INT >= 29) {
+        (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus
+    } else 0
+
+    /** The coordinator's user removes a phone from the mesh for this session (feature #9). */
+    fun ban(id: String) = scope.launch { coordinator?.ban(NodeId(id)) }
+
     fun init(ctx: Context) {
         app = ctx.applicationContext
+        trust = loadTrust()
         if (!::plugins.isInitialized) {
             plugins = PluginShelf(java.io.File(app.filesDir, "plugins"), ::webRuntime, log = ::log)
             publisher = PluginPublisher(app)
@@ -138,6 +182,12 @@ object MeshEngine {
         val mem = ActivityManager.MemoryInfo().also {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
         }
+        val battery = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val paused = trust.pauseReason(battery, bm.isCharging, thermal())
+        if (paused != lastPaused && role != null) {
+            note(if (paused == null) "info" else "warn", if (paused == null) "This phone shares again" else "This phone stopped taking work: $paused")
+            lastPaused = paused
+        }
         return Capabilities(
             cpuCores = Runtime.getRuntime().availableProcessors(),
             ramMb = mem.totalMem / (1024 * 1024),
@@ -147,6 +197,7 @@ object MeshEngine {
             charging = bm.isCharging,
             netType = "nearby",
             kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds(),
+            paused = paused,
         )
     }
 
@@ -170,6 +221,8 @@ object MeshEngine {
             else -> "real"
         }
         sessionStart = clock()
+        activity = ActivityLog(::clock)
+        lastPaused = null
         eventsSeen = 0
         synchronized(timeline) { timeline.clear() }
         val secret = MeshSecret(pairingCode)
@@ -189,7 +242,10 @@ object MeshEngine {
                 NearbyTransport(app, name, ::log).also { transport = it }
             }
             val n = MeshNode(
-                t, scope, secret, ::capabilities, plugins.withBuiltIns(ex.byKind), config, ::clock, env, ::log,
+                // Every task run here is logged (feature #9) and paced by the owner's CPU cap.
+                t, scope, secret, ::capabilities,
+                activity.watch(dutyCycled(plugins.withBuiltIns(ex.byKind), { trust.effectiveCapPct(thermal()) }, ::clock)),
+                config, ::clock, env, ::log,
                 onTaskDone = ::onTaskDone,
                 onPluginOffer = ::onPluginOffer,
                 onTookOver = { term, lost ->
@@ -780,6 +836,7 @@ object MeshEngine {
                     .put("cores", w.caps.cpuCores).put("battery", w.caps.batteryPct).put("charging", w.caps.charging)
                     .put("isLocal", w.isLocal).put("avgTaskMs", w.avgTaskMs ?: JSONObject.NULL)
                     .put("kinds", JSONArray(w.caps.kinds))
+                    .put("paused", w.caps.paused ?: JSONObject.NULL)
             )
         }
         coordinator?.let { c -> // turn new coordinator events into timeline lines
@@ -830,6 +887,23 @@ object MeshEngine {
                 JSONObject().put("id", c.id).put("name", c.name).put("description", c.description).put("unsafeDemo", c.unsafeDemo)
             }))
             .put("publisherFingerprint", publisher.fingerprint)
+            .put("trust", JSONObject().put("pausedByUser", trust.pausedByUser).put("batteryFloorPct", trust.batteryFloorPct)
+                .put("chargingOnly", trust.chargingOnly).put("cpuCapPct", trust.cpuCapPct))
+            .put("pausedReason", lastPaused ?: JSONObject.NULL)
+            .put("thermal", thermal())
+            .put("inUse", JSONArray(activity.running().mapNotNull { k ->
+                when (k) {
+                    Interpreter.LISTEN, Sensing.SENSE -> "microphone"
+                    Sensing.CAMERA -> "camera"
+                    else -> null
+                }
+            }.distinct()))
+            .put("ranHere", JSONArray(activity.entries().takeLast(60).asReversed().map { e ->
+                JSONObject().put("t", (e.at - sessionStart) / 1000.0).put("what", kindLabel(e.kind)).put("ms", e.ms)
+                    .put("ok", e.ok).put("error", e.error ?: JSONObject.NULL)
+            }))
+            .put("tasksRunHere", activity.entries().size)
+            .put("banned", JSONArray(coordinator?.bannedNames?.toList() ?: emptyList<String>()))
             .put("log", log)
             .toString()
     }
@@ -849,12 +923,16 @@ object MeshEngine {
         in plugins.kinds() -> "plugin \"${pluginName(kind)}\""
         TaskKinds.FETCH -> "shared internet"
         TaskKinds.LABEL -> "photo analysis"
+        TaskKinds.HASH -> "hash job"
+        Sensing.SENSE -> "room snapshot (mic level, light, motion)"
+        Sensing.CAMERA -> "camera photo"
         Interpreter.LISTEN -> "listening"
         else -> when {
             kind.startsWith("stt.") -> "speech-to-text (${kind.removePrefix("stt.")})"
             kind.startsWith("translate.") -> "translation (${kind.removePrefix("translate.")})"
             kind.startsWith("speak.") -> "speech (${kind.removePrefix("speak.")})"
-            else -> "hash job"
+            kind.startsWith(PLUGIN_PREFIX) -> "plugin ${kind.removePrefix(PLUGIN_PREFIX)}"
+            else -> kind
         }
     }
 
@@ -875,6 +953,8 @@ object MeshEngine {
         is CoordinatorEvent.PinFallback -> "warn" to "${e.pinTo} is gone: its ${kindLabel(e.kind)} stage moved to another phone"
         is CoordinatorEvent.TaskFailed -> "error" to "Task ${e.taskId} failed on ${c.nameOf(e.node)}: ${e.error}"
         is CoordinatorEvent.JobFailed -> "error" to "Job stopped: ${e.reason}"
+        is CoordinatorEvent.Banned -> "error" to "You removed ${e.name} from the mesh: it can't rejoin this session"
+        is CoordinatorEvent.Paused -> if (e.reason == null) "info" to "${e.name} shares again" else "warn" to "${e.name} paused: ${e.reason}"
     }
 
     const val TILES = 24

@@ -16,7 +16,11 @@ class WorkerInfo {
     this.isLocal = false,
     this.avgTaskMs,
     this.kinds = const [],
+    this.paused,
   });
+
+  /// Feature #9: why this phone takes no work right now (its owner's settings), or null.
+  final String? paused;
 
   final String id;
   final String name;
@@ -50,10 +54,60 @@ class WorkerInfo {
         isLocal: j['isLocal'] as bool? ?? false,
         avgTaskMs: j['avgTaskMs'] as int?,
         kinds: [for (final k in (j['kinds'] as List? ?? const [])) k as String],
+        paused: j['paused'] as String?,
       );
 }
 
 enum MeshRole { coordinator, worker }
+
+/// Feature #9: what this phone's owner allows the mesh to do with it.
+class TrustSettings {
+  const TrustSettings({this.pausedByUser = false, this.batteryFloorPct = 15, this.chargingOnly = false, this.cpuCapPct = 100});
+
+  final bool pausedByUser;
+  final int batteryFloorPct;
+  final bool chargingOnly;
+
+  /// Share of the time it may compute for the mesh (100 = no limit).
+  final int cpuCapPct;
+
+  Map<String, Object> toMap() =>
+      {'pausedByUser': pausedByUser, 'batteryFloorPct': batteryFloorPct, 'chargingOnly': chargingOnly, 'cpuCapPct': cpuCapPct};
+
+  TrustSettings copyWith({bool? pausedByUser, int? batteryFloorPct, bool? chargingOnly, int? cpuCapPct}) => TrustSettings(
+        pausedByUser: pausedByUser ?? this.pausedByUser,
+        batteryFloorPct: batteryFloorPct ?? this.batteryFloorPct,
+        chargingOnly: chargingOnly ?? this.chargingOnly,
+        cpuCapPct: cpuCapPct ?? this.cpuCapPct,
+      );
+
+  factory TrustSettings.fromJson(Map<String, dynamic> j) => TrustSettings(
+        pausedByUser: j['pausedByUser'] as bool? ?? false,
+        batteryFloorPct: j['batteryFloorPct'] as int? ?? 15,
+        chargingOnly: j['chargingOnly'] as bool? ?? false,
+        cpuCapPct: j['cpuCapPct'] as int? ?? 100,
+      );
+}
+
+/// Feature #9: one task this phone ran for the mesh ("What ran on my phone").
+class RanHere {
+  const RanHere({required this.seconds, required this.what, required this.ms, required this.ok, this.error});
+
+  /// Seconds since the session started.
+  final double seconds;
+  final String what;
+  final int ms;
+  final bool ok;
+  final String? error;
+
+  factory RanHere.fromJson(Map<String, dynamic> j) => RanHere(
+        seconds: (j['t'] as num?)?.toDouble() ?? 0,
+        what: j['what'] as String? ?? '',
+        ms: (j['ms'] as num?)?.toInt() ?? 0,
+        ok: j['ok'] as bool? ?? true,
+        error: j['error'] as String?,
+      );
+}
 
 /// Feature #5: a plugin installed on this phone.
 class InstalledPlugin {
@@ -238,7 +292,24 @@ class MeshState {
     this.pluginOffers = const [],
     this.pluginCatalog = const [],
     this.publisherFingerprint = '',
+    this.trust = const TrustSettings(),
+    this.pausedReason,
+    this.thermal = 0,
+    this.inUse = const [],
+    this.ranHere = const [],
+    this.tasksRunHere = 0,
+    this.banned = const [],
   });
+
+  /// Feature #9: this phone's trust settings, why it's paused (null = sharing), Android thermal status (0-6), what the
+  /// mesh is using right now ('microphone', 'camera'), what ran here, and (coordinator) the phones removed.
+  final TrustSettings trust;
+  final String? pausedReason;
+  final int thermal;
+  final List<String> inUse;
+  final List<RanHere> ranHere;
+  final int tasksRunHere;
+  final List<String> banned;
 
   final MeshRole? role;
   final String name;
@@ -329,6 +400,13 @@ class MeshState {
           for (final p in (j['pluginCatalog'] as List? ?? const [])) CatalogPlugin.fromJson(Map<String, dynamic>.from(p as Map)),
         ],
         publisherFingerprint: j['publisherFingerprint'] as String? ?? '',
+        trust: j['trust'] == null ? const TrustSettings() : TrustSettings.fromJson(Map<String, dynamic>.from(j['trust'] as Map)),
+        pausedReason: j['pausedReason'] as String?,
+        thermal: j['thermal'] as int? ?? 0,
+        inUse: [for (final k in (j['inUse'] as List? ?? const [])) k as String],
+        ranHere: [for (final r in (j['ranHere'] as List? ?? const [])) RanHere.fromJson(Map<String, dynamic>.from(r as Map))],
+        tasksRunHere: j['tasksRunHere'] as int? ?? 0,
+        banned: [for (final b in (j['banned'] as List? ?? const [])) b as String],
       );
 }
 

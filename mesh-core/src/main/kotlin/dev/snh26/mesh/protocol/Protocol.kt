@@ -16,6 +16,8 @@ data class Capabilities(
     val netType: String,
     /** Task kinds this phone can run right now (see TaskKinds). Sent in every heartbeat, so it can change live. */
     val kinds: List<String> = listOf("hash"),
+    /** Feature #9: why this phone takes no work right now (its owner's trust settings), or null. */
+    val paused: String? = null,
 )
 
 @Serializable
@@ -65,7 +67,13 @@ data class Pong(val seq: Long) : MeshMessage
  * names, best first: if the coordinator disappears, the first one still alive takes over (see Succession).
  */
 @Serializable @SerialName("roster")
-data class Roster(val term: Int, val coordinator: String, val successors: List<String>) : MeshMessage
+data class Roster(
+    val term: Int,
+    val coordinator: String,
+    val successors: List<String>,
+    /** Feature #9: phones removed by the user. A coordinator that takes over keeps them out too. */
+    val banned: List<String> = emptyList(),
+) : MeshMessage
 
 /**
  * A worker phone submits a job (any phone can start a job, not only the coordinator). The inputs travel in the payload

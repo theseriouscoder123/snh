@@ -73,6 +73,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "stop" -> { MeshEngine.stop(); result.success(null) }
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
+                "ban" -> { MeshEngine.ban(call.argument("id")!!); result.success(null) }
+                "setTrust" -> { MeshEngine.setTrust(call.arguments as Map<String, Any?>); result.success(null) }
                 "deny" -> { MeshEngine.deny(call.argument("id")!!); result.success(null) }
                 "simKill" -> { MeshEngine.simKill(call.argument("name")!!); result.success(null) }
                 "simRevive" -> { MeshEngine.simRevive(call.argument("name")!!); result.success(null) }

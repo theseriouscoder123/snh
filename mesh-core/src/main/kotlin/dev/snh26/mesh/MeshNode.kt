@@ -44,11 +44,11 @@ class MeshNode(
     var worker: Worker? = null
         private set
 
-    fun startCoordinator(term: Int = 1, preApproved: Set<String> = emptySet()): Coordinator =
+    fun startCoordinator(term: Int = 1, preApproved: Set<String> = emptySet(), preBanned: Set<String> = emptySet()): Coordinator =
         Coordinator(
             transport, scope, secret, config, clock, env, log,
             local = LocalCompute(localCaps, executors), localName = name, onTaskDone = onTaskDone,
-            term = term, preApproved = preApproved,
+            term = term, preApproved = preApproved, preBanned = preBanned,
         ).also {
             coordinator = it
             it.onPluginOffer = onPluginOffer
@@ -57,7 +57,7 @@ class MeshNode(
 
     fun startWorker(): Worker = Worker(transport, scope, secret, caps, executors, config, log, clock).also { w ->
         worker = w
-        w.onTakeOver = { r -> scope.launch { takeOver(r.term, r.coordinator, r.successors.toSet()) } }
+        w.onTakeOver = { r -> scope.launch { takeOver(r.term, r.coordinator, r.successors.toSet(), r.banned.toSet()) } }
         w.onActive = {
             w.lastOutageMs?.let { if (w.state == Worker.State.ACTIVE) onRejoined(it) }
             scope.launch { owned.values.toList().forEach { dispatch(it) } } // (re)send jobs to the new coordinator
@@ -75,11 +75,11 @@ class MeshNode(
     }
 
     /** Worker -> coordinator. The phones from the old roster are let in without approval: they were already approved. */
-    private suspend fun takeOver(oldTerm: Int, lost: String, members: Set<String>) {
+    private suspend fun takeOver(oldTerm: Int, lost: String, members: Set<String>, banned: Set<String> = emptySet()) {
         val w = worker ?: return
         w.stop()
         worker = null
-        startCoordinator(oldTerm + 1, members)
+        startCoordinator(oldTerm + 1, members, banned)
         log("MESH took_over lost=$lost term=${oldTerm + 1} members=${members.size}")
         onTookOver(oldTerm + 1, lost)
         owned.values.toList().forEach { dispatch(it) } // this phone's own unfinished jobs now run here

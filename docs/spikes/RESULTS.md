@@ -346,3 +346,25 @@ All 104 engine tests and 25 Dart tests pass.
 **env=sim** (emulator): the fractal screen shows the chart for all 4 phones; tapping a tile or a bar opens the
 explanation (e.g. tile 7 went to Sim-Slow at the start because no speeds were known yet and the other three already
 had 2 tasks queued). Times in simulator mode are not real measurements.
+
+## Feature #9 — trust controls (3 Dec 2026)
+
+**env=fake**, `TrustTest` (6 tests): pause rules (owner, charging only, battery floor, heat; warm → 50 % cap). A paused
+phone got no tasks, its "why" note read "paused: battery 12% is below its 15% floor", and after it resumed it got
+tasks again (the resume is on the timeline). CPU cap 25 %: `BENCH spike=trust env=fake metric=cpu_cap_share value=9
+cap_pct=25 a=31 b=9`; the scheduler learned the capped phone's time as 600–1,000 ms (200 ms of real work). The activity
+log records kind, duration and outcome and knows what is running. A removed phone lost its tasks to the other phone
+(the job finished with all 20 items), was told it was declined, and its name is in the roster's ban list; a coordinator
+started with that ban list turns it away.
+
+**env=sim** (emulator, simulator mode): with this phone paused, a 64-tile fractal ran only on the simulated phones
+(30 / 21 / 13, this phone 0) and "Why this phone?" listed this phone as "paused: paused by its owner". After resuming,
+it showed as alive again. Removing Sim-Slow took it off the mesh and it did not come back. During a room snapshot the
+red "The mesh is using this phone's microphone right now" bar appeared over the Sensing screen and went away when the
+reading finished; "What ran on this phone" listed the snapshot task (2,256 ms).
+
+## Feature #7 — join by QR code (3 Dec 2026)
+
+**env=emulator:** the coordinator screen shows the QR code; decoding the screenshot with OpenCV gave
+`devicemesh:join?code=775143&mesh=sdk_gphone64_x86_64`. Dart tests: encode/parse round-trip, other QR codes and bad codes
+ignored. Not yet tested: scanning with a phone camera (the emulator has no real camera), which needs the phone session.

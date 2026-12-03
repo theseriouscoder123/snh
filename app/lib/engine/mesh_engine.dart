@@ -59,6 +59,12 @@ class MeshEngine {
   Future<void> approve(String id) => _methods.invokeMethod('approve', {'id': id});
   Future<void> deny(String id) => _methods.invokeMethod('deny', {'id': id});
 
+  /// Feature #9: remove a phone from the mesh for this session (it can't rejoin, even after a failover).
+  Future<void> ban(String id) => _methods.invokeMethod('ban', {'id': id});
+
+  /// Feature #9: this phone's trust settings (applied at the next heartbeat, kept across sessions).
+  Future<void> setTrust(TrustSettings t) => _methods.invokeMethod('setTrust', t.toMap());
+
   /// Simulator mode: switch a simulated phone off (like airplane mode) or back on.
   Future<void> simKill(String name) => _methods.invokeMethod('simKill', {'name': name});
   Future<void> simRevive(String name) => _methods.invokeMethod('simRevive', {'name': name});

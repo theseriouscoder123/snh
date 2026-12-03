@@ -4,6 +4,39 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-018 — Join by QR code: the QR holds the pairing code
+**Date:** 3 Dec 2026
+**Decision:** Feature #7. The coordinator's screen shows a QR code with `devicemesh:join?code=<pairing code>&mesh=<name>`.
+"Join by QR code" on another phone scans it (mobile_scanner with ML Kit's barcode model bundled in the app, so it works
+offline), fills in the code and joins as a worker. Anything that isn't a DeviceMesh join code is ignored.
+**Why:** Typing a 6-digit code on 4 phones is slow and error-prone in a demo. The QR adds no new secret and no new
+trust: it is exactly as private as the code already on that screen, and with approval on, the coordinator still taps
+Approve for each phone after comparing the 4-digit check code.
+**Trade-offs:** Anyone who can photograph the coordinator's screen can get the code, just as they could read it. The
+scanner adds ~7 MB to each APK (bundled barcode model); the unbundled Play-services variant is smaller but needs a
+download, which defeats the offline goal.
+
+## D-017 — Trust controls: the owner's rules are checked on the phone; the coordinator only sees "paused"
+**Date:** 3 Dec 2026
+**Decision:** Feature #9.
+- *Pause rules (`TrustPolicy`, checked on the phone at every heartbeat):* paused by the owner, only while charging,
+  battery below a floor (default 15 %, not while charging), or too hot (Android thermal status SEVERE or worse). The
+  phone keeps advertising its abilities but sends `Capabilities.paused` with the reason; the scheduler never gives a
+  paused phone work, and "Why this phone?" shows it as "paused: <reason>". Tasks already running finish.
+- *CPU cap:* a duty cycle. After a task that took T ms, the phone rests T × (100 − cap) / cap ms. The rest counts in the
+  time it reports, so the scheduler learns it as slower and sends it proportionally less: no special case. When the phone
+  is warm (thermal MODERATE) the cap drops to at most 50 %.
+- *"What ran on my phone":* every task executed on the phone (worker or the coordinator's own compute) is logged with
+  kind, duration and outcome; inputs and results are not kept.
+- *Mic/camera in use:* while a task using the microphone (listening, room snapshot) or camera runs, a red bar is shown
+  on every screen of the app (in addition to the timeline notice from #6).
+- *Remove:* the coordinator can remove a phone. It is told it was declined, its tasks move to other phones, and its name
+  is banned for the session. The ban list travels in the roster, so a coordinator that takes over keeps it out too.
+**Measured (env=fake):** with a 25 % cap, B ran 9 of 40 tasks vs 31 on A, and the scheduler learned B's time as
+~800 ms against 200 ms of real work.
+**Trade-offs:** Bans are by phone name: a phone renamed to something else is a new phone (it still needs approval when
+approval is on). The thermal rules use Android's own status levels; the exact temperatures depend on the phone.
+
 ## D-016 — Live task chart and "Why this phone?": explanations recorded at decision time
 **Date:** 3 Dec 2026
 **Decision:** Feature #8. When the coordinator assigns a task, it records a `Why`: the rule that decided (earliest

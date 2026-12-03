@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
+import '../engine/join_qr.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
@@ -12,6 +14,7 @@ import 'gateway_screen.dart';
 import 'interpreter_screen.dart';
 import 'sensing_screen.dart';
 import 'photo_screen.dart';
+import 'trust_screen.dart';
 
 /// A running session: the coordinator sees the live mesh, picks a use case and watches the timeline;
 /// a worker shows its join state, contribution and what data it holds.
@@ -64,13 +67,27 @@ class SessionScreen extends StatelessWidget {
         Card(child: ListTile(leading: const CircularProgressIndicator(), title: Text(state.busy!))),
       if (state.pairingCode != null && !state.simulated)
         Card(
-          child: ListTile(
-            leading: const Icon(Icons.lock),
-            title: Text('Pairing code ${state.pairingCode}'),
-            subtitle: Text(state.requireApproval
-                ? 'Encrypted session · each phone needs your approval'
-                : 'Encrypted session · phones with the code join automatically'),
-          ),
+          child: Column(children: [
+            ListTile(
+              leading: const Icon(Icons.lock),
+              title: Text('Pairing code ${state.pairingCode}'),
+              subtitle: Text(state.requireApproval
+                  ? 'Encrypted session · each phone needs your approval'
+                  : 'Encrypted session · phones with the code join automatically'),
+            ),
+            // Feature #7: other phones scan this instead of typing the code (it holds the same code).
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(children: [
+                ColoredBox(
+                  color: Colors.white,
+                  child: QrImageView(data: JoinQr(state.pairingCode!, state.name).encode(), size: 180),
+                ),
+                const SizedBox(height: 4),
+                const Text('On another phone: Join by QR code'),
+              ]),
+            ),
+          ]),
         ),
       for (final p in state.pendingJoins) _JoinRequest(p, engine),
       for (final o in state.pluginOffers) PluginOfferCard(o, engine),
@@ -138,6 +155,15 @@ class SessionScreen extends StatelessWidget {
         enabled: true,
         open: () => PluginsScreen(engine: engine, initial: state),
       ),
+      _UseCase(
+        icon: Icons.shield_outlined,
+        title: 'Trust controls',
+        subtitle: 'When this phone helps, CPU limit, and everything it ran',
+        hint: state.pausedReason == null ? 'This phone is helping' : 'Paused: ${state.pausedReason}',
+        warn: state.pausedReason != null,
+        enabled: true,
+        open: () => TrustScreen(engine: engine, initial: state),
+      ),
       const SizedBox(height: 16),
       Row(children: [
         Expanded(child: Text('Timeline', style: titleStyle)),
@@ -184,6 +210,15 @@ class SessionScreen extends StatelessWidget {
           hint: '${state.plugins.length} installed on this phone',
           enabled: true,
           open: () => PluginsScreen(engine: engine, initial: state),
+        ),
+        _UseCase(
+          icon: Icons.shield_outlined,
+          title: 'Trust controls',
+          subtitle: 'When this phone helps, CPU limit, and everything it ran',
+          hint: state.pausedReason == null ? 'This phone is helping' : 'Paused: ${state.pausedReason}',
+          warn: state.pausedReason != null,
+          enabled: true,
+          open: () => TrustScreen(engine: engine, initial: state),
         ),
         ListTile(leading: const Icon(Icons.task_alt), title: Text('Tasks executed: ${state.tasksExecuted}')),
         ListTile(
@@ -364,9 +399,32 @@ class _WorkerTile extends StatelessWidget {
         subtitle: Text('${w.cores} cores · battery ${w.battery}%${w.charging ? ' ⚡' : ''} · '
             'in flight ${w.inFlight} · done ${w.completed}'
             '${w.avgTaskMs != null ? ' · ${w.avgTaskMs} ms/task' : ''}'
-            '${w.hasInternet ? ' · internet' : ''}'),
+            '${w.hasInternet ? ' · internet' : ''}'
+            '${w.paused != null ? '\nPaused: ${w.paused}' : ''}'),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(w.status.name, style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+          Text(w.paused != null && !dead ? 'paused' : w.status.name,
+              style: TextStyle(color: w.paused != null && !dead ? Colors.orange : color, fontWeight: FontWeight.bold)),
+          // Feature #9: remove a phone for this session.
+          if (!w.isLocal && !dead)
+            IconButton(
+              tooltip: 'Remove from the mesh',
+              icon: const Icon(Icons.person_remove_outlined),
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: Text('Remove ${w.name}?'),
+                    content: const Text('Its tasks move to other phones and it can\'t rejoin this session, '
+                        'not even if another phone takes over as coordinator.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                      FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+                    ],
+                  ),
+                );
+                if (ok == true) engine.ban(w.id);
+              },
+            ),
           if (canToggle)
             IconButton(
               tooltip: dead ? 'Switch back on' : 'Switch off (simulated airplane mode)',

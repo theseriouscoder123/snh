@@ -47,9 +47,9 @@ on the laptop first (JVM tests, Dart tests, simulator), then test on all phones 
 | 4 | **Disaster photo triage + on-device privacy blur**: faces blurred on the owner's phone before sending; summary out via the online phone | 🎬 Demo C | Low–medium |
 | 5 | **Plugin marketplace**: sandboxed, signed WebAssembly plugins shared phone-to-phone over the mesh, installed with consent, advertised as capabilities | 🎬 Demo D | Medium. Built 3 Dec (D-015) on the WebView + Chicory runtime (D-013); JVM-tested and run in simulator mode; needs the real-phone run |
 | 6 | **Sensing mesh + remote camera**: room snapshot (noise, light, motion, battery); another phone as camera; synchronized multi-phone capture | 10 s cut | Low–medium |
-| 7 | **Join by QR code** | Opening shot | Low |
+| 7 | **Join by QR code** | Opening shot | Built 3 Dec (D-018); scanning needs the phone session |
 | 8 | **Live task chart + "Why this phone?"** | In every demo | Built 3 Dec (D-016): fractal, plugin, photo, gateway and interpreter screens |
-| 9 | **Trust controls**: battery floor, charging-only, CPU cap, thermal back-off, "mesh is using your mic/camera" indicator, "What ran on my phone" log, remove/ban | 5 s cut | Low |
+| 9 | **Trust controls**: battery floor, charging-only, CPU cap, thermal back-off, "mesh is using your mic/camera" indicator, "What ran on my phone" log, remove/ban | 5 s cut | Built 3 Dec (D-017), JVM-tested and run in simulator mode |
 
 Schedule: 2 Dec #1 + #2 · 3 Dec #2 finish, #6, WebAssembly test · 4 Dec #3, phone run 4b + NON_DISRUPTIVE A/B ·
 5 Dec #5, #8, #9, #7, full phone re-test · 6 Dec UX overhaul, video, README, submit.

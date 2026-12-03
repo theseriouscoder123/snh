@@ -3,8 +3,10 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import '../engine/join_qr.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
+import 'scan_join_screen.dart';
 
 /// Permissions + radio checks, device name, pairing code, and the role choice.
 class SetupScreen extends StatefulWidget {
@@ -63,6 +65,15 @@ class _SetupScreenState extends State<SetupScreen> {
       rounds: int.tryParse(_rounds.text) ?? 300000,
       requireApproval: _requireApproval,
     );
+  }
+
+  /// Feature #7: scan the coordinator's QR code, then join with the code it holds.
+  Future<void> _scanAndJoin() async {
+    final q = await Navigator.of(context).push<JoinQr>(MaterialPageRoute(builder: (_) => const ScanJoinScreen()));
+    if (q == null || !mounted) return;
+    setState(() => _code.text = q.code);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Joining ${q.mesh.isEmpty ? 'the' : "${q.mesh}'s"} mesh')));
+    _start(MeshRole.worker);
   }
 
   @override
@@ -127,6 +138,12 @@ class _SetupScreenState extends State<SetupScreen> {
                   onPressed: s.ready && _codeOk ? () => _start(MeshRole.worker) : null,
                   icon: const Icon(Icons.memory),
                   label: const Text('Join a mesh (worker)'),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                  onPressed: s.ready ? _scanAndJoin : null,
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('Join by QR code'),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
