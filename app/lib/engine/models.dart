@@ -60,6 +60,100 @@ class WorkerInfo {
 
 enum MeshRole { coordinator, worker }
 
+/// Feature #10 (Relay): one message in the group's outbox, as this phone sees it.
+class RelayItem {
+  const RelayItem({required this.id, required this.from, required this.kind, required this.text, required this.state,
+      this.via, this.attempts = 0, this.at = 0, this.note});
+
+  final String id, from, kind, text;
+
+  /// 'unposted' (only on this phone: not connected yet), 'waiting', 'sending' or 'sent'.
+  final String state;
+  final String? via;
+  final int attempts;
+
+  /// Wall-clock ms when it was written.
+  final int at;
+  final String? note;
+
+  bool get isSos => kind == 'sos';
+
+  factory RelayItem.fromJson(Map<String, dynamic> j) => RelayItem(
+        id: j['id'] as String,
+        from: j['from'] as String? ?? '',
+        kind: j['kind'] as String? ?? 'checkin',
+        text: j['text'] as String? ?? '',
+        state: j['state'] as String? ?? 'waiting',
+        via: j['via'] as String?,
+        attempts: j['attempts'] as int? ?? 0,
+        at: (j['at'] as num?)?.toInt() ?? 0,
+        note: j['note'] as String?,
+      );
+}
+
+/// Feature #10: a phone's last shared position (from its last check-in or SOS).
+class RelayPosition {
+  const RelayPosition({required this.phone, required this.lat, required this.lon, this.accuracyM, this.at = 0});
+  final String phone;
+  final double lat, lon;
+  final int? accuracyM;
+  final int at;
+
+  factory RelayPosition.fromJson(Map<String, dynamic> j) => RelayPosition(
+        phone: j['phone'] as String,
+        lat: (j['lat'] as num).toDouble(),
+        lon: (j['lon'] as num).toDouble(),
+        accuracyM: (j['accuracyM'] as num?)?.toInt(),
+        at: (j['at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Feature #10: the group's outbox and positions, plus whether THIS phone can send texts.
+class RelayInfo {
+  const RelayInfo({
+    this.messages = const [],
+    this.positions = const [],
+    this.sender = false,
+    this.smsPermitted = false,
+    this.locationPermitted = false,
+    this.inService = false,
+    this.hasTelephony = true,
+    this.canText = false,
+    this.simSignal = const {},
+    this.senders = const [],
+  });
+
+  /// Phones in the group that can send texts right now.
+  final List<String> senders;
+
+  /// Newest first.
+  final List<RelayItem> messages;
+  final List<RelayPosition> positions;
+
+  /// The owner allows this phone to send texts for the group.
+  final bool sender;
+  final bool smsPermitted, locationPermitted, inService, hasTelephony;
+
+  /// All of the above: this phone is offering to send right now.
+  final bool canText;
+
+  /// Simulator only: which simulated phones have signal.
+  final Map<String, bool> simSignal;
+
+  factory RelayInfo.fromJson(Map<String, dynamic> j) => RelayInfo(
+        messages: [for (final m in (j['messages'] as List? ?? const [])) RelayItem.fromJson(Map<String, dynamic>.from(m as Map))],
+        positions: [for (final p in (j['positions'] as List? ?? const [])) RelayPosition.fromJson(Map<String, dynamic>.from(p as Map))],
+        sender: j['sender'] as bool? ?? false,
+        smsPermitted: j['smsPermitted'] as bool? ?? false,
+        locationPermitted: j['locationPermitted'] as bool? ?? false,
+        inService: j['inService'] as bool? ?? false,
+        hasTelephony: j['hasTelephony'] as bool? ?? true,
+        canText: j['canText'] as bool? ?? false,
+        senders: [for (final s in (j['senders'] as List? ?? const [])) s as String],
+        simSignal: {for (final e in (j['simSignal'] as Map? ?? const {}).entries) e.key as String: e.value as bool},
+      );
+}
+
 /// Feature #9: what this phone's owner allows the mesh to do with it.
 class TrustSettings {
   const TrustSettings({this.pausedByUser = false, this.batteryFloorPct = 15, this.chargingOnly = false, this.cpuCapPct = 100});
@@ -294,6 +388,7 @@ class MeshState {
     this.publisherFingerprint = '',
     this.trust = const TrustSettings(),
     this.pausedReason,
+    this.relay = const RelayInfo(),
     this.thermal = 0,
     this.inUse = const [],
     this.ranHere = const [],
@@ -305,6 +400,9 @@ class MeshState {
   /// mesh is using right now ('microphone', 'camera'), what ran here, and (coordinator) the phones removed.
   final TrustSettings trust;
   final String? pausedReason;
+
+  /// Feature #10: the group's outbox and this phone's texting status.
+  final RelayInfo relay;
   final int thermal;
   final List<String> inUse;
   final List<RanHere> ranHere;
@@ -402,6 +500,7 @@ class MeshState {
         publisherFingerprint: j['publisherFingerprint'] as String? ?? '',
         trust: j['trust'] == null ? const TrustSettings() : TrustSettings.fromJson(Map<String, dynamic>.from(j['trust'] as Map)),
         pausedReason: j['pausedReason'] as String?,
+        relay: j['relay'] == null ? const RelayInfo() : RelayInfo.fromJson(Map<String, dynamic>.from(j['relay'] as Map)),
         thermal: j['thermal'] as int? ?? 0,
         inUse: [for (final k in (j['inUse'] as List? ?? const [])) k as String],
         ranHere: [for (final r in (j['ranHere'] as List? ?? const [])) RanHere.fromJson(Map<String, dynamic>.from(r as Map))],

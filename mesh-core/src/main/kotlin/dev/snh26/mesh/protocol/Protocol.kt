@@ -114,6 +114,27 @@ data class PluginOffer(val sharedBy: String) : MeshMessage
 @Serializable @SerialName("failed")
 data class TaskFailed(val jobId: String, val taskId: Int, val error: String) : MeshMessage
 
+/** Feature #10 (Relay): a phone posts a check-in / SOS for the group's outbox. Worker -> coordinator. */
+@Serializable @SerialName("relay_post")
+data class RelayPost(val msg: dev.snh26.mesh.relay.RelayMessage) : MeshMessage
+
+/** Coordinator -> a phone with signal: send this message as an SMS. */
+@Serializable @SerialName("relay_send")
+data class RelaySend(val msg: dev.snh26.mesh.relay.RelayMessage) : MeshMessage
+
+/** That phone -> coordinator: sent ([error] null) or not. */
+@Serializable @SerialName("relay_done")
+data class RelayDone(val id: String, val error: String? = null) : MeshMessage
+
+/** Coordinator -> every phone: the outbox (no phone numbers) and the group's last positions. */
+@Serializable @SerialName("relay_state")
+data class RelayBoard(
+    val messages: List<dev.snh26.mesh.relay.RelayStatus>,
+    val positions: List<dev.snh26.mesh.relay.RelayPosition>,
+    /** Phones that can send texts right now (so every phone can show "texts go out via ..."). */
+    val senders: List<String> = emptyList(),
+) : MeshMessage
+
 /** Several byte arrays in one payload: [u32 count]([u32 length][bytes])*. */
 object Blobs {
     fun encode(parts: List<ByteArray>): ByteArray {

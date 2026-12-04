@@ -37,6 +37,9 @@ import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.plugin.PluginPackage
 import dev.snh26.mesh.plugin.PluginShelf
 import dev.snh26.mesh.protocol.Capabilities
+import dev.snh26.mesh.protocol.RelayBoard
+import dev.snh26.mesh.relay.Relay
+import dev.snh26.mesh.relay.RelayMessage
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
 import dev.snh26.mesh.transport.NodeId
@@ -121,6 +124,18 @@ object MeshEngine {
 
     private fun prefs() = app.getSharedPreferences("trust", Context.MODE_PRIVATE)
 
+    // ---- Feature #10: Relay ----
+    private lateinit var relayRadio: RelayRadio
+    /** The owner allows this phone to send texts for the group (off by default; kept across sessions). */
+    @Volatile private var relaySender = false
+    /** The group's outbox and positions as this phone last saw them (mesh thread). */
+    private var relayBoard: RelayBoard? = null
+    /** Simulator: which simulated phones have "signal" (they never send a real SMS). */
+    private val simSignal = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** This phone offers to send texts right now: allowed by its owner, permission granted, mobile signal. */
+    private fun canText() = relaySender && relayRadio.smsPermitted() && relayRadio.inService
+
     private fun loadTrust() = prefs().let { p ->
         TrustPolicy(
             pausedByUser = p.getBoolean("pausedByUser", false),
@@ -155,6 +170,10 @@ object MeshEngine {
     fun init(ctx: Context) {
         app = ctx.applicationContext
         trust = loadTrust()
+        if (!::relayRadio.isInitialized) {
+            relayRadio = RelayRadio(app, ::log).also { it.start() }
+            relaySender = prefs().getBoolean("relaySender", false)
+        }
         if (!::plugins.isInitialized) {
             plugins = PluginShelf(java.io.File(app.filesDir, "plugins"), ::webRuntime, log = ::log)
             publisher = PluginPublisher(app)
@@ -199,7 +218,7 @@ object MeshEngine {
             batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             charging = bm.isCharging,
             netType = "nearby",
-            kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds(),
+            kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds() + listOfNotNull(TaskKinds.SMS.takeIf { canText() }),
             paused = paused,
         )
     }
@@ -261,7 +280,10 @@ object MeshEngine {
                 },
                 // In the simulator the coordinator pretends to be offline, so shared internet visibly goes through a
                 // simulated phone (which really uses this phone's connection). The coordinator phone computes too.
-                localCaps = if (simulated) ({ capabilities().let { c -> c.copy(kinds = c.kinds - TaskKinds.FETCH) } }) else ::capabilities,
+                // Same for Relay: texts go out through a simulated phone (which never sends a real SMS).
+                localCaps = if (simulated) ({ capabilities().let { c -> c.copy(kinds = c.kinds - TaskKinds.FETCH - TaskKinds.SMS) } }) else ::capabilities,
+                smsSender = ::sendSms,
+                onRelayBoard = { relayBoard = it },
                 onRejoined = { ms ->
                     bench("failover_rejoin_ms", ms, "role=worker")
                     note("info", "Rejoined the mesh after the coordinator was lost (${"%.1f".format(ms / 1000.0)} s)")
@@ -282,14 +304,21 @@ object MeshEngine {
             // Each simulated phone has its own (in-memory) plugins; it decides on offers by itself (see simOffer).
             val shelf = PluginShelf(null, { pkg -> SlowedExecutor(spec.slowdown, ::clock, webRuntime(pkg)) })
             val executors: Map<String, TaskExecutor> = shelf.withBuiltIns(ex.byKind.mapValues { (_, e) -> SlowedExecutor(spec.slowdown, ::clock, e) })
+            simSignal.putIfAbsent(spec.name, spec.internet)
             val caps = {
-                val kinds = ex.kinds().filter { it != TaskKinds.FETCH || spec.internet } + shelf.kinds()
+                val kinds = ex.kinds().filter { it != TaskKinds.FETCH || spec.internet } + shelf.kinds() +
+                    listOfNotNull(TaskKinds.SMS.takeIf { simSignal[spec.name] == true })
                 Capabilities(spec.cores, spec.ramMb, hasCamera = true, hasMic = true, batteryPct = spec.battery,
                     charging = false, netType = "sim", kinds = kinds)
             }
             Worker(net.node(spec.name), scope, secret, caps, executors, config, { log("SIM ${spec.name}: $it") }, ::clock)
                 .also { w ->
                     w.onPluginOffer = { pkg, from -> simOffer(spec, shelf, pkg, from) }
+                    // Simulated SMS: takes a moment, "fails" without signal, and never sends anything.
+                    w.onRelaySend = { m ->
+                        delay(800)
+                        if (simSignal[spec.name] == true) { log("SIM ${spec.name}: relay_sms_simulated id=${m.id}"); null } else "no signal"
+                    }
                     w.start()
                 }
         }
@@ -314,6 +343,74 @@ object MeshEngine {
         note("error", "You switched off $name (simulated airplane mode)")
     }
 
+    /** Simulator: give a simulated phone mobile signal, or take it away (Relay handover demo). */
+    fun simSignal(name: String, on: Boolean) {
+        if (simNet == null) return
+        simSignal[name] = on
+        note(if (on) "info" else "warn", if (on) "$name has signal now (simulated)" else "$name lost signal (simulated)")
+    }
+
+    // ---------------- Feature #10: Relay ----------------
+
+    /** The owner allows (or stops) this phone sending texts for the group. Takes effect at the next heartbeat. */
+    fun setRelaySender(on: Boolean) {
+        relaySender = on
+        prefs().edit().putBoolean("relaySender", on).apply()
+        log("MESH relay_sender allowed=$on")
+    }
+
+    /**
+     * Posts a check-in or SOS from this phone. With [withLocation] the phone's position is added (a fresh fix if one comes
+     * within a few seconds). The number and the text are never logged.
+     */
+    fun relayPost(kind: String, text: String, to: String, withLocation: Boolean) = scope.launch {
+        val n = node ?: return@launch
+        val loc = if (withLocation) withContext(Dispatchers.Main) { relayRadio.locate() } else null
+        val m = RelayMessage(
+            id = "$deviceName-${System.currentTimeMillis()}-${Random.nextInt(1000)}", from = deviceName, kind = kind,
+            text = text.trim().take(Relay.MAX_TEXT), to = to.filterNot { it == ' ' || it == '-' },
+            lat = loc?.latitude, lon = loc?.longitude, accuracyM = loc?.accuracy?.toInt(), at = System.currentTimeMillis(),
+        )
+        log("MESH relay_post id=${m.id} kind=$kind located=${loc != null} accuracy_m=${m.accuracyM ?: -1}")
+        n.relayPost(m)
+    }
+
+    /** Sends one Relay message as a real SMS from this phone (called by the mesh when this phone is the sender). */
+    private suspend fun sendSms(m: RelayMessage): String? {
+        if (!Relay.validNumber(m.to)) return "not a phone number"
+        if (!relaySender) return "texting is off on this phone"
+        val t0 = clock()
+        val text = Relay.smsText(m, deviceName)
+        val error = relayRadio.sendSms(m.to, text)
+        log("MESH relay_sms id=${m.id} ok=${error == null} chars=${text.length} ms=${clock() - t0}${error?.let { " error=${it.replace(' ', '_')}" } ?: ""}")
+        if (error == null) bench("relay_sms_send_ms", clock() - t0, "id=${m.id} chars=${text.length}")
+        return error
+    }
+
+    private fun relayJson(): JSONObject {
+        val b = relayBoard
+        val mine = node?.unconfirmedRelay().orEmpty().filter { u -> b?.messages?.none { it.id == u.id } ?: true }
+        return JSONObject()
+            .put("messages", JSONArray(mine.map { u ->
+                JSONObject().put("id", u.id).put("from", u.from).put("kind", u.kind).put("text", u.text)
+                    .put("state", "unposted").put("attempts", 0).put("at", u.at)
+            } + b?.messages.orEmpty().asReversed().map { s ->
+                JSONObject().put("id", s.id).put("from", s.from).put("kind", s.kind).put("text", s.text).put("state", s.state)
+                    .put("via", s.via ?: JSONObject.NULL).put("attempts", s.attempts).put("at", s.at).put("note", s.note ?: JSONObject.NULL)
+            }))
+            .put("positions", JSONArray(b?.positions.orEmpty().map { p ->
+                JSONObject().put("phone", p.phone).put("lat", p.lat).put("lon", p.lon).put("accuracyM", p.accuracyM ?: JSONObject.NULL).put("at", p.at)
+            }))
+            .put("senders", JSONArray(b?.senders.orEmpty()))
+            .put("sender", relaySender)
+            .put("smsPermitted", relayRadio.smsPermitted())
+            .put("locationPermitted", relayRadio.locationPermitted())
+            .put("inService", relayRadio.inService)
+            .put("hasTelephony", relayRadio.hasTelephony())
+            .put("canText", canText())
+            .put("simSignal", JSONObject(simSignal.toMap()))
+    }
+
     fun simRevive(name: String) = scope.launch {
         val net = simNet ?: return@launch
         net.revive(NodeId(name))
@@ -327,6 +424,8 @@ object MeshEngine {
         simNet = null
         simWorkers = emptyList()
         node = null
+        relayBoard = null
+        simSignal.clear()
         executors?.speech?.shutdown()
         executors = null
         live = null
@@ -946,6 +1045,7 @@ object MeshEngine {
             .put("trust", JSONObject().put("pausedByUser", trust.pausedByUser).put("batteryFloorPct", trust.batteryFloorPct)
                 .put("chargingOnly", trust.chargingOnly).put("cpuCapPct", trust.cpuCapPct))
             .put("pausedReason", lastPaused ?: JSONObject.NULL)
+            .put("relay", relayJson())
             .put("thermal", thermal())
             .put("inUse", JSONArray(activity.running().mapNotNull { k ->
                 when (k) {

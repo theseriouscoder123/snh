@@ -4,10 +4,16 @@ import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.ItemResult
+import dev.snh26.mesh.protocol.RelayBoard
+import dev.snh26.mesh.relay.RelayMessage
+import dev.snh26.mesh.relay.RelayState
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.Transport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /**
@@ -36,6 +42,10 @@ class MeshNode(
     private val onRejoined: (outageMs: Long) -> Unit = {},
     /** Feature #5: another phone shared a plugin package with the mesh (not checked yet: the host checks and asks). */
     private val onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> },
+    /** Feature #10: sends one Relay message as an SMS from this phone. Null = sent; otherwise the reason it wasn't. */
+    private val smsSender: suspend (RelayMessage) -> String? = { "this phone can't send texts" },
+    /** Feature #10: the group's outbox and positions changed (whatever this phone's role). */
+    private val onRelayBoard: (RelayBoard) -> Unit = {},
 ) {
     val name: String get() = transport.localId.v
 
@@ -49,9 +59,11 @@ class MeshNode(
             transport, scope, secret, config, clock, env, log,
             local = LocalCompute(localCaps, executors), localName = name, onTaskDone = onTaskDone,
             term = term, preApproved = preApproved, preBanned = preBanned,
+            localSms = ::sendText,
         ).also {
             coordinator = it
             it.onPluginOffer = onPluginOffer
+            it.onRelayBoard = ::boardArrived
             it.start()
         }
 
@@ -60,8 +72,13 @@ class MeshNode(
         w.onTakeOver = { r -> scope.launch { takeOver(r.term, r.coordinator, r.successors.toSet(), r.banned.toSet()) } }
         w.onActive = {
             w.lastOutageMs?.let { if (w.state == Worker.State.ACTIVE) onRejoined(it) }
-            scope.launch { owned.values.toList().forEach { dispatch(it) } } // (re)send jobs to the new coordinator
+            scope.launch {
+                owned.values.toList().forEach { dispatch(it) } // (re)send jobs to the new coordinator
+                myRelay.values.toList().forEach { w.relayPost(it) } // and messages not confirmed sent yet
+            }
         }
+        w.onRelaySend = ::sendText
+        w.onRelayBoard = ::boardArrived
         w.onItemResult = { r, out -> owned[r.jobId]?.let { record(it, r.item, out, r) } }
         w.onPluginOffer = onPluginOffer
         w.onJobFinished = { id, error -> if (error != null) owned[id]?.done?.completeExceptionally(IllegalStateException(error)) }
@@ -83,6 +100,51 @@ class MeshNode(
         log("MESH took_over lost=$lost term=${oldTerm + 1} members=${members.size}")
         onTookOver(oldTerm + 1, lost)
         owned.values.toList().forEach { dispatch(it) } // this phone's own unfinished jobs now run here
+        myRelay.values.toList().forEach { coordinator?.relayPost(it) } // and its messages not sent yet
+    }
+
+    // ---------------- Feature #10: Relay ----------------
+
+    /**
+     * Messages posted on this phone and not yet seen as SENT. Kept here, not only on the coordinator: if the coordinator
+     * is lost, they are posted again to the next one (same id, so nothing is queued twice).
+     */
+    private val myRelay = linkedMapOf<String, RelayMessage>()
+
+    /** Texts this phone sent (or is sending), by message id: a repeated request is answered without texting again. */
+    private val texting = mutableMapOf<String, Deferred<String?>>()
+
+    /** Posts a check-in / SOS to the group's outbox. It is kept on this phone until the board shows it sent. */
+    suspend fun relayPost(m: RelayMessage) {
+        myRelay[m.id] = m
+        coordinator?.let { return it.relayPost(m) }
+        val sent = worker?.relayPost(m) ?: false
+        if (!sent) log("MESH relay_held id=${m.id} reason=not_connected") // posted on the next (re)join
+    }
+
+    /** This phone's messages that haven't reached a coordinator's board yet (e.g. posted while disconnected). */
+    fun unconfirmedRelay(): List<RelayMessage> = myRelay.values.toList()
+
+    private fun boardArrived(b: RelayBoard) {
+        b.messages.filter { it.state == RelayState.SENT }.forEach { myRelay.remove(it.id) }
+        onRelayBoard(b)
+    }
+
+    private suspend fun sendText(m: RelayMessage): String? {
+        val d = texting.getOrPut(m.id) {
+            scope.async {
+                try {
+                    smsSender(m)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.message ?: e.javaClass.simpleName
+                }
+            }
+        }
+        val error = d.await()
+        if (error != null) texting.remove(m.id) // not sent: it may be tried here again later
+        return error
     }
 
     // ---------------- Jobs submitted from this phone ----------------

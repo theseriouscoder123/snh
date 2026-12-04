@@ -36,6 +36,21 @@ class MeshEngine {
   Future<void> requestPermissions() => _methods.invokeMethod('requestPermissions');
   Future<void> openRadioSettings() => _methods.invokeMethod('openRadioSettings');
 
+  // ---- Feature #10: Relay ----
+
+  /// [what]: 'sms' or 'location'. The answer shows up in the state stream.
+  Future<void> requestRelayPermission(String what) => _methods.invokeMethod('requestRelayPermissions', {'what': what});
+
+  /// Allow (or stop) this phone sending texts for the group.
+  Future<void> setRelaySender(bool on) => _methods.invokeMethod('setRelaySender', {'on': on});
+
+  /// Posts a check-in ([kind] 'checkin') or an SOS ('sos'), texted to [to] by whichever phone has signal.
+  Future<void> relayPost({required String kind, required String to, String text = '', bool withLocation = true}) =>
+      _methods.invokeMethod('relayPost', {'kind': kind, 'to': to, 'text': text, 'withLocation': withLocation});
+
+  /// Simulator: give a simulated phone signal or take it away.
+  Future<void> simSignal(String name, bool on) => _methods.invokeMethod('simSignal', {'name': name, 'on': on});
+
   Future<void> start({
     required MeshRole role,
     required String name,

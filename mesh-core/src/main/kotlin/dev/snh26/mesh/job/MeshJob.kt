@@ -16,6 +16,12 @@ object TaskKinds {
 
     /** Use case E: on-device ML Kit image labelling + text recognition on one photo. */
     const val LABEL = "label"
+
+    /**
+     * Feature #10: this phone can send SMS for the group right now (its owner allowed it, the SMS permission is granted
+     * and it has mobile signal). Not a task kind the scheduler runs: the Relay outbox uses it to pick a sender.
+     */
+    const val SMS = "sms"
 }
 
 /** One job = many independent tasks of the same kind. Results come back in task order. */

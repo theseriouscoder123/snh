@@ -185,6 +185,23 @@ the phones. → save logs `s11`.
 
 ---
 
+## 12. Relay: one bar of signal (#10) — 20 min
+Needs: at least two phones with a SIM that can send SMS, and a number you're happy to receive the texts (your own
+second phone is ideal). Normal SMS charges apply.
+1. On every phone open **Relay** (Home tile). Allow location when asked. Type the receiving number on each phone.
+2. On two phones with SIMs (say the A31 and the M04), switch on **Send texts for the group** and allow SMS. The top
+   card should read "Texts go out via A31, M04" on every phone, the Pixel included.
+3. On the Pixel (or any phone), tap **Check in**. Expect: a text arrives on the receiving phone with a map link, and the
+   message shows "Sent via …" on every phone.
+4. Handover: on the phone that sent it, turn its SIM off (Settings → SIM → off) or turn on airplane mode and then turn
+   Bluetooth and Wi-Fi back on. Its status should change to "No signal" within a few seconds. Tap **SOS** on another
+   phone. Expect it to go out via the other SIM phone.
+5. No signal anywhere: take signal away from both SIM phones, post a check-in, and watch it show "Waiting for signal".
+   Give one phone its signal back. Expect the text to go out within a few seconds, with no tap.
+6. Logs to keep: `BENCH metric=relay_delivery_ms` (coordinator), `BENCH metric=relay_sms_send_ms` (senders),
+   `MESH relay_signal`, `MESH relay_failed`.
+Record: which phone sent each message, the time from posting to sent, whether any duplicate text arrived.
+
 ## Results to fill in (Claude fills numbers from the logs; you fill what you saw)
 | # | Test | Saw on screen (pass / fail / notes) | Key numbers |
 |---|---|---|---|

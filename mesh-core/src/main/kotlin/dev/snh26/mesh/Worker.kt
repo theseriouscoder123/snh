@@ -20,6 +20,11 @@ import dev.snh26.mesh.protocol.Roster
 import dev.snh26.mesh.protocol.SubmitJob
 import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.PluginOffer
+import dev.snh26.mesh.protocol.RelayBoard
+import dev.snh26.mesh.protocol.RelayDone
+import dev.snh26.mesh.protocol.RelayPost
+import dev.snh26.mesh.protocol.RelaySend
+import dev.snh26.mesh.relay.RelayMessage
 import dev.snh26.mesh.protocol.TaskCancel
 import dev.snh26.mesh.protocol.TaskFailed
 import dev.snh26.mesh.protocol.TaskResult
@@ -68,6 +73,10 @@ class Worker(
     var onJobFinished: (jobId: String, error: String?) -> Unit = { _, _ -> }
     /** Feature #5: another phone shared a plugin package. Not checked yet: the host checks it and asks its user. */
     var onPluginOffer: (pkg: ByteArray, sharedBy: String) -> Unit = { _, _ -> }
+    /** Feature #10: send this Relay message as an SMS from this phone; null = sent, else why not. */
+    var onRelaySend: suspend (RelayMessage) -> String? = { "this phone can't send texts" }
+    /** Feature #10: the group's outbox and positions, as the coordinator last sent them. */
+    var onRelayBoard: (RelayBoard) -> Unit = {}
 
     /** The coordinator's last roster: who is in the mesh and, in order, who takes over. */
     var roster: Roster? = null
@@ -166,6 +175,14 @@ class Worker(
         val c = coordinator ?: return false
         if (state != State.ACTIVE) return false
         send(c, PluginOffer(transport.localId.v), pkg)
+        return true
+    }
+
+    /** Feature #10: posts a check-in / SOS to the group's outbox. False if not connected right now. */
+    suspend fun relayPost(m: RelayMessage): Boolean {
+        val c = coordinator ?: return false
+        if (state != State.ACTIVE) return false
+        send(c, RelayPost(m))
         return true
     }
 
@@ -342,6 +359,16 @@ class Worker(
             is ItemResult -> return onItemResult(msg, frame.payload)
             is JobFinished -> return onJobFinished(msg.jobId, msg.error)
             is PluginOffer -> return onPluginOffer(frame.payload, msg.sharedBy)
+            is RelayBoard -> return onRelayBoard(msg)
+            is RelaySend -> {
+                // Sending can take seconds (the radio): don't hold up heartbeats. The answer goes to whichever
+                // coordinator we have when it finishes (after a failover, the new one simply learns it was sent).
+                scope.launch {
+                    val error = onRelaySend(msg.msg)
+                    coordinator?.let { send(it, RelayDone(msg.msg.id, error)) }
+                }
+                return
+            }
             is Denied -> {
                 state = State.DENIED
                 lastError = "declined by the coordinator"

@@ -58,6 +58,23 @@ class MainActivity : FlutterActivity() {
                     if (ask.isNotEmpty()) ActivityCompat.requestPermissions(this, ask.toTypedArray(), 1)
                     result.success(null) // Dart re-polls "status" every second
                 }
+                // Feature #10: asked only when the person uses Relay (texting / adding their position).
+                "requestRelayPermissions" -> {
+                    val wanted = when (call.argument<String>("what")) {
+                        "sms" -> listOf(android.Manifest.permission.SEND_SMS)
+                        else -> listOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                    val ask = missing(this, wanted)
+                    if (ask.isNotEmpty()) ActivityCompat.requestPermissions(this, ask.toTypedArray(), 2)
+                    result.success(null) // the state stream shows the new permission within half a second
+                }
+                "setRelaySender" -> { MeshEngine.setRelaySender(call.argument<Boolean>("on")!!); result.success(null) }
+                "relayPost" -> {
+                    MeshEngine.relayPost(call.argument("kind")!!, call.argument<String>("text") ?: "", call.argument("to")!!,
+                        call.argument<Boolean>("withLocation") ?: true)
+                    result.success(null)
+                }
+                "simSignal" -> { MeshEngine.simSignal(call.argument("name")!!, call.argument<Boolean>("on")!!); result.success(null) }
                 "openRadioSettings" -> {
                     startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                     result.success(null)
@@ -81,6 +98,7 @@ class MainActivity : FlutterActivity() {
                         "themeMode" to p.getString("themeMode", "dark"),
                         "onboarded" to p.getBoolean("onboarded", false),
                         "deviceName" to p.getString("deviceName", null),
+                        "relayTo" to p.getString("relayTo", ""),
                     ))
                 }
                 "setUiPref" -> {

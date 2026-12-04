@@ -10,6 +10,8 @@ import '../gateway_screen.dart';
 import '../interpreter_screen.dart';
 import '../photo_screen.dart';
 import '../plugins_screen.dart';
+import '../relay_screen.dart';
+import '../../ui/app_prefs.dart';
 import '../sensing_screen.dart';
 import '../trust_screen.dart';
 import 'session_widgets.dart';
@@ -17,10 +19,33 @@ import '../../ui/illustrations.dart';
 
 /// The dashboard: status at a glance, anything that needs you, then what you can run.
 class HomeTab extends StatelessWidget {
-  const HomeTab({super.key, required this.engine, required this.state, required this.goTo});
+  const HomeTab({super.key, required this.engine, required this.state, required this.goTo, this.prefs});
 
   final MeshEngine engine;
   final MeshState state;
+
+  /// For Relay (the number to text). Null in tests that don't open it.
+  final AppPrefs? prefs;
+
+  /// Relay (feature #10) works from every phone and doesn't wait for the mesh to be free: it isn't a compute job.
+  Widget _relayTile({required bool enabled}) {
+    final senders = state.relay.senders;
+    final waiting = state.relay.messages.where((m) => m.state != 'sent').length;
+    return UseCaseTile(
+      icon: Icons.sos_rounded,
+      title: 'Relay',
+      art: Art.relay,
+      subtitle: 'Check-ins and SOS by SMS, via any phone with signal.',
+      status: !enabled
+          ? 'Join the mesh first'
+          : waiting > 0
+              ? '$waiting waiting for signal'
+              : (senders.isEmpty ? 'No phone has signal' : 'Texts via ${senders.join(', ')}'),
+      tone: !enabled ? Tone.neutral : (waiting > 0 || senders.isEmpty ? Tone.warning : Tone.success),
+      enabled: enabled,
+      open: () => RelayScreen(engine: engine, prefs: prefs ?? AppPrefs(), simulated: state.simulated),
+    );
+  }
 
   /// Switch tab (1 = Mesh, 2 = Activity).
   final ValueChanged<int> goTo;
@@ -130,6 +155,7 @@ class HomeTab extends StatelessWidget {
           enabled: idle,
           open: () => GatewayScreen(engine: engine, simulated: state.simulated),
         ),
+        _relayTile(enabled: true),
         UseCaseTile(
           icon: Icons.extension_rounded,
           title: 'Plugins',
@@ -175,6 +201,7 @@ class HomeTab extends StatelessWidget {
           enabled: active && state.busy == null,
           open: () => FractalScreen(engine: engine),
         ),
+        _relayTile(enabled: active),
         UseCaseTile(
           icon: Icons.extension_rounded,
           title: 'Plugins',

@@ -4,6 +4,37 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-021 — Relay ("one bar of signal"): an outbox on the coordinator, real SMS from whichever phone has signal
+**Date:** 4 Dec 2026 (feature #10, the last feature: after it, only testing, recording and polish)
+**Decision:**
+- Any phone posts a *check-in* or an *SOS* (optional text, its position, the number to text). The message goes to an
+  **outbox on the coordinator** (`relay/Relay.kt`, `Outbox`), not into the job queue: a message may wait minutes for
+  signal, and the one-job-at-a-time slot must not be held that long.
+- A phone offers to text only if its owner switched on "Send texts for the group", the SMS permission is granted and it
+  is registered on a mobile network (Android service state). It advertises this as the `sms` capability in its
+  heartbeat, like `fetch` for internet. The coordinator gives each waiting message (SOS first, then oldest) to such a
+  phone; the phone sends a **real SMS** (`SmsManager`) and confirms when the radio says "sent".
+- **Handover:** if the sender reports a failure (e.g. "no signal"), goes silent for 60 s, or drops out of the mesh, the
+  message goes back to waiting and the next phone with signal sends it, preferring a phone that hasn't failed it.
+- **Failover:** each phone keeps its own messages until the board shows them sent and posts them again (same id) to a new
+  coordinator after a failover or a reconnect. A phone asked twice for the same message texts it once.
+- **Privacy:** the number travels only to the phone that sends the text; it is never broadcast, shown on other phones or
+  logged (logs carry ids and lengths only). Positions are shared only inside the group, from posted messages, in memory,
+  and gone when the session ends. Location and SMS permissions are asked only when Relay is used. Texting is off until
+  the owner turns it on, and it uses their SIM (normal SMS charges).
+**Why:** the problem statement lists *intermittent connectivity*; nothing else in the app shows it. SMS (not a push
+service or the share sheet) because it needs only a bar of mobile signal, no data, reaches any phone, and the handover
+can happen without anyone tapping.
+**Gave up:** multi-hop relaying (Nearby runs as a star around the coordinator; on a table every phone is in range anyway).
+Exactly-once delivery: a sender that texts and then vanishes before confirming may cause a second text, which is better
+than a lost SOS. A map with tiles (needs internet): positions are a list with distance and accuracy instead.
+Delivery receipts from the recipient's handset (can take minutes): "sent" is when the radio handed it to the network.
+**Tested:** `RelayTest` (11 JVM tests, `env=fake`): sent through the only phone with signal, waits with no signal and
+goes out when a phone gets it, handover when the sender loses signal or vanishes, no double text on a repeated request,
+repost after the coordinator dies, a phone can't post as another, the number never reaches the board, SMS format.
+
+---
+
 ## D-020 — Photo triage: blur faces on the sending phone, explainable rules, report via the share sheet
 **Date:** 4 Dec 2026 (plan v2 #4)
 **Decision:**

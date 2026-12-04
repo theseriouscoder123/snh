@@ -59,7 +59,7 @@ class _SessionShellState extends State<SessionShell> {
         if (st.busy != null) _BusyStrip(st.busy!),
         Expanded(
           child: IndexedStack(index: _tab, children: [
-            HomeTab(engine: widget.engine, state: st, goTo: _goTo),
+            HomeTab(engine: widget.engine, state: st, goTo: _goTo, prefs: widget.prefs),
             MeshTab(engine: widget.engine, state: st),
             ActivityTab(engine: widget.engine, state: st),
             SettingsTab(engine: widget.engine, prefs: widget.prefs, state: st),

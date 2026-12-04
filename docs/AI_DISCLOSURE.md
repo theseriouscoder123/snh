@@ -42,6 +42,7 @@ Add a row **the moment** something is introduced.
 | Google ML Kit Barcode Scanning (bundled model, via mobile_scanner) | 17.3.0 | On-device QR decoding, offline | ML Kit Terms of Service (free) | app |
 | Manrope (font) | static TTFs, googlefonts/manrope | UI typeface, bundled for offline use | SIL OFL 1.1 | app |
 | Roboto Mono (font) | static TTFs, googlefonts/RobotoMono | Numbers, codes and timings | SIL OFL 1.1 | app |
+| Android SmsManager, TelephonyManager, LocationManager (platform components) | per phone | Feature #10 (Relay): send check-ins / SOS as SMS from the phone with signal, watch mobile service state, add the position | Platform component | app |
 | Android Keystore (platform component) | per phone | Feature #5: holds each phone's plugin publisher key (ECDSA P-256), which never leaves the phone | Platform component | app |
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |

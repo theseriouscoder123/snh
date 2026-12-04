@@ -8,7 +8,7 @@ import 'theme.dart';
 /// Infographic-style illustrations, drawn in code: sharp at any size, no image files, and they follow the theme.
 /// Each one shows what the feature does in one picture (phones, links, data), using the same phone colours as the
 /// live screens. Decorative: hidden from screen readers (the text next to them says the same thing).
-enum Art { mesh, fractal, interpreter, photos, sensing, internet, plugins, trust }
+enum Art { mesh, fractal, interpreter, photos, sensing, internet, plugins, trust, relay }
 
 /// A rounded panel with a soft gradient and the illustration on top.
 class ArtPanel extends StatelessWidget {
@@ -94,6 +94,8 @@ class _ArtPainter extends CustomPainter {
         _plugins(canvas);
       case Art.trust:
         _trust(canvas);
+      case Art.relay:
+        _relay(canvas);
     }
   }
 
@@ -338,6 +340,30 @@ class _ArtPainter extends CustomPainter {
     phone(cv, gateway, 44, c.phone(0), glow: true);
     cv.drawCircle(gateway + Offset(d(16), -d(20)), d(8), fill(c.tokens.success));
     icon(cv, Icons.wifi_rounded, gateway + Offset(d(16), -d(20)), 11, const Color(0xFF111316));
+  }
+
+  /// Feature #10: an SOS hops from a phone with no signal to the one that has signal, and out as a text.
+  void _relay(Canvas cv) {
+    final sos = p(52, 96), mid = p(132, 70), out = p(212, 92), home = p(282, 36);
+    cv.drawLine(sos, mid, stroke(c.line, 1.6));
+    cv.drawLine(mid, out, stroke(c.line, 1.6));
+    flow(cv, sos, mid, c.phone(2), n: 2);
+    flow(cv, mid, out, c.phone(2), n: 2);
+    dashed(cv, out + Offset(d(14), -d(20)), home - Offset(d(12), -d(10)), stroke(c.tokens.success, 2));
+    phone(cv, sos, 34, c.phone(2));
+    badge(cv, sos + Offset(d(14), -d(20)), 9, c.s.error, Icons.sos_rounded, c.s.onError);
+    phone(cv, mid, 30, c.phone(1));
+    cv.drawCircle(mid + Offset(d(12), -d(16)), d(7), fill(c.card));
+    icon(cv, Icons.signal_cellular_off_rounded, mid + Offset(d(12), -d(16)), 9, c.muted);
+    phone(cv, out, 44, c.phone(0), glow: true);
+    cv.drawCircle(out + Offset(d(16), -d(20)), d(8), fill(c.tokens.success));
+    icon(cv, Icons.signal_cellular_alt_rounded, out + Offset(d(16), -d(20)), 11, const Color(0xFF111316));
+    // The text arriving at home.
+    final env = Rect.fromCenter(center: p(250, 64), width: d(26), height: d(18));
+    cv.drawRRect(card(env, 4), fill(c.card));
+    cv.drawRRect(card(env, 4), stroke(c.cardEdge, 1.2));
+    icon(cv, Icons.sms_rounded, env.center, 12, c.tokens.success);
+    badge(cv, home, 15, c.primary, Icons.home_rounded, c.s.onPrimary);
   }
 
   /// A signed plugin snapping into a phone, checked by a shield.

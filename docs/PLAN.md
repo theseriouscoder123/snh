@@ -51,6 +51,8 @@ on the laptop first (JVM tests, Dart tests, simulator), then test on all phones 
 | 8 | **Live task chart + "Why this phone?"** | In every demo | Built 3 Dec (D-016): fractal, plugin, photo, gateway and interpreter screens |
 | 9 | **Trust controls**: battery floor, charging-only, CPU cap, thermal back-off, "mesh is using your mic/camera" indicator, "What ran on my phone" log, remove/ban | 5 s cut | Built 3 Dec (D-017), JVM-tested and run in simulator mode |
 
+| 10 | **Relay ("one bar of signal")**: check-ins / SOS from any phone, sent as real SMS by whichever phone has signal; handover when it loses signal; positions shared in the group (added 4 Dec, D-021; the last feature) | Replaces the weather part of demo B | Low–medium. Real SMS needs a SIM with credit on at least two phones |
+
 Schedule: 2 Dec #1 + #2 · 3 Dec #2 finish, #6, WebAssembly test · 4 Dec #3, phone run 4b + NON_DISRUPTIVE A/B ·
 5 Dec #5, #8, #9, #7, full phone re-test · 6 Dec UX overhaul, video, README, submit.
 

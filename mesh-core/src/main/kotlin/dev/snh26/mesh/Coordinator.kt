@@ -24,7 +24,14 @@ import dev.snh26.mesh.protocol.TaskAssign
 import dev.snh26.mesh.protocol.TaskCancel
 import dev.snh26.mesh.protocol.TaskFailed
 import dev.snh26.mesh.protocol.PluginOffer
+import dev.snh26.mesh.protocol.RelayBoard
+import dev.snh26.mesh.protocol.RelayDone
+import dev.snh26.mesh.protocol.RelayPost
+import dev.snh26.mesh.protocol.RelaySend
 import dev.snh26.mesh.protocol.Welcome
+import dev.snh26.mesh.relay.Outbox
+import dev.snh26.mesh.relay.RelayMessage
+import dev.snh26.mesh.relay.RelayPosition
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.security.Role
 import dev.snh26.mesh.security.SecureLink
@@ -177,6 +184,8 @@ class Coordinator(
     preApproved: Set<String> = emptySet(),
     /** Feature #9: phones the user removed (from the previous coordinator's roster): never let back in. */
     preBanned: Set<String> = emptySet(),
+    /** Feature #10: sends a Relay message as an SMS from THIS phone; returns null if sent, else the reason it wasn't. */
+    private val localSms: (suspend (RelayMessage) -> String?)? = null,
 ) {
     private class WorkerState(
         val id: NodeId,
@@ -634,6 +643,9 @@ class Coordinator(
             is TaskResult -> onResult(from, m, frame.payload)
             is SubmitJob -> runSubmitted(from, m, Blobs.decode(frame.payload))
             is TaskFailed -> if (m.jobId == job?.id) onFailed(from, m.taskId, m.error)
+            // Feature #10. The authenticated sender's name, not the one in the message: a phone can't post as another.
+            is RelayPost -> postRelay(m.msg.copy(from = w.name))
+            is RelayDone -> relayResult(m.id, w.name, m.error)
             is PluginOffer -> {
                 // The authenticated sender's name, not the one it claims in the message.
                 onPluginOffer(frame.payload, nameOf(from))
@@ -1079,6 +1091,7 @@ class Coordinator(
                 send(w.id, Frame(Ping(pingSeq++)))
             }
         }
+        relayTick(now)
         val j = job ?: return
         for ((taskId, copies) in assignments.entries.toList()) {
             for (a in copies.toList()) {
@@ -1123,6 +1136,82 @@ class Coordinator(
         dispatch()
     }
 
+    // ---------------- Feature #10: Relay outbox ----------------
+
+    private val outbox = Outbox()
+    /** Each phone's last shared position (from its check-ins). In memory only: gone when the session ends. */
+    private val positions = linkedMapOf<String, RelayPosition>()
+    private var relayDirty = false
+    private var lastBoardAt = -1L
+    private var lastSenders = emptyList<String>()
+
+    /** The coordinator phone's own view of the outbox; called on the mesh thread whenever it changes. */
+    var onRelayBoard: (RelayBoard) -> Unit = {}
+
+    fun relayBoard() = RelayBoard(outbox.statuses(), positions.values.toList(), relaySenders().map { it.name })
+
+    private fun relaySenders() = workers.values
+        .filter { it.status == NodeStatus.ALIVE && TaskKinds.SMS in it.caps.kinds && it.caps.paused == null }
+
+    /** A check-in / SOS posted on this (coordinator) phone. */
+    suspend fun relayPost(m: RelayMessage) = postRelay(m.copy(from = localName))
+
+    private suspend fun postRelay(m: RelayMessage) {
+        if (m.lat != null && m.lon != null) positions[m.from] = RelayPosition(m.from, m.lat, m.lon, m.accuracyM, m.at)
+        relayDirty = true
+        // The same id again = a repost after a reconnect or a failover: already queued (or sent).
+        if (outbox.post(m, clock())) log("MESH relay_posted id=${m.id} from=${m.from} kind=${m.kind} located=${m.lat != null}")
+        relayTick(clock())
+    }
+
+    private suspend fun relayResult(id: String, phone: String, error: String?) {
+        val now = clock()
+        val ms = outbox.done(id, phone, error, now)
+        if (error != null) log("MESH relay_failed id=$id via=$phone error=${error.replace(' ', '_')}")
+        if (ms != null) bench("relay_delivery_ms", ms, "id=$id via=$phone")
+        relayDirty = true
+        relayTick(now)
+    }
+
+    /**
+     * Every tick (and on every change): give waiting messages to phones that can send texts right now, put back what a
+     * departed or silent sender held, and keep every phone's copy of the board fresh.
+     */
+    private suspend fun relayTick(now: Long) {
+        val present = workers.values.filter { it.status != NodeStatus.DEAD }.map { it.name }.toSet()
+        outbox.retain(present)
+        outbox.expire(now)
+        val senders = relaySenders()
+        for ((m, phone) in outbox.plan(now, senders.map { it.name })) {
+            relayDirty = true
+            val w = senders.first { it.name == phone }
+            log("MESH relay_send id=${m.id} via=$phone")
+            if (w.isLocal) {
+                scope.launch {
+                    val error = try {
+                        localSms?.invoke(m) ?: "this phone can't send texts"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: e.javaClass.simpleName
+                    }
+                    relayResult(m.id, phone, error)
+                }
+            } else {
+                send(w.id, Frame(RelaySend(m)))
+            }
+        }
+        val names = senders.map { it.name }
+        if (names != lastSenders) relayDirty = true // e.g. a phone just got signal: every screen should say so
+        lastSenders = names
+        if (!relayDirty && lastBoardAt >= 0 && now - lastBoardAt < BOARD_EVERY_MS) return
+        relayDirty = false
+        lastBoardAt = now
+        val board = relayBoard()
+        onRelayBoard(board)
+        workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.forEach { send(it.id, Frame(board)) }
+    }
+
     private suspend fun sendAssign(node: NodeId, j: RunningJob, taskId: Int, attempt: Int) {
         val input = j.inputs[taskId] ?: return
         send(node, Frame(TaskAssign(j.id, taskId, attempt, j.kindOf(taskId)), input))
@@ -1139,4 +1228,9 @@ class Coordinator(
 
     private fun bench(metric: String, value: Long, extra: String) =
         log("BENCH spike=mesh env=$env metric=$metric value=$value $extra")
+
+    private companion object {
+        /** The board is re-sent this often even without changes, so a phone that just joined catches up. */
+        const val BOARD_EVERY_MS = 3_000L
+    }
 }

@@ -12,6 +12,9 @@ class AppPrefs extends ChangeNotifier {
   ThemeMode themeMode = ThemeMode.dark;
   bool onboarded = false;
   String? deviceName;
+
+  /// Feature #10: the number this phone's Relay messages are texted to (family / base camp). Stays on this phone.
+  String relayTo = '';
   bool loaded = false;
 
   Future<void> load() async {
@@ -20,6 +23,7 @@ class AppPrefs extends ChangeNotifier {
       themeMode = switch (m['themeMode']) { 'light' => ThemeMode.light, 'system' => ThemeMode.system, _ => ThemeMode.dark };
       onboarded = m['onboarded'] as bool? ?? false;
       deviceName = m['deviceName'] as String?;
+      relayTo = m['relayTo'] as String? ?? '';
     } on MissingPluginException {
       // Tests / non-Android: keep the defaults.
     }
@@ -37,6 +41,12 @@ class AppPrefs extends ChangeNotifier {
     deviceName = name;
     notifyListeners();
     await _set('deviceName', name);
+  }
+
+  Future<void> setRelayTo(String number) async {
+    relayTo = number;
+    notifyListeners();
+    await _set('relayTo', number);
   }
 
   Future<void> completeOnboarding() async {

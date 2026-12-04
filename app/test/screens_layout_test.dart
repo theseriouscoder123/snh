@@ -7,6 +7,7 @@ import 'package:devicemesh/screens/interpreter_screen.dart';
 import 'package:devicemesh/screens/onboarding_screen.dart';
 import 'package:devicemesh/screens/photo_screen.dart';
 import 'package:devicemesh/screens/plugins_screen.dart';
+import 'package:devicemesh/screens/relay_screen.dart';
 import 'package:devicemesh/screens/sensing_screen.dart';
 import 'package:devicemesh/screens/trust_screen.dart';
 import 'package:devicemesh/screens/setup_screen.dart';
@@ -44,6 +45,34 @@ void main() {
         const EventChannel('dev.snh26.devicemesh/jobs'), MockStreamHandler.inline(onListen: (_, sink) {
           jobsSink = sink;
         }));
+  });
+
+  // Feature #10: every message state, positions, a long phone name and simulated signal switches.
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final relayState = MeshState.fromJson({
+    'role': 'COORDINATOR',
+    'name': 'Pixel',
+    'simulated': true,
+    'relay': {
+      'messages': [
+        {'id': '1', 'from': 'Galaxy M04 with a long name', 'kind': 'sos', 'text': 'Twisted ankle near the stream, need help getting down', 'state': 'sending', 'via': 'Sim-Fast', 'attempts': 2, 'at': now, 'note': "Sim-Mid couldn't send it: no signal"},
+        {'id': '2', 'from': 'Pixel', 'kind': 'checkin', 'text': '', 'state': 'waiting', 'attempts': 0, 'at': now},
+        {'id': '3', 'from': 'A31', 'kind': 'checkin', 'text': 'Reached the ridge', 'state': 'sent', 'via': 'Sim-Fast', 'attempts': 1, 'at': now},
+        {'id': '4', 'from': 'Pixel', 'kind': 'checkin', 'text': '', 'state': 'unposted', 'attempts': 0, 'at': now},
+      ],
+      'positions': [
+        {'phone': 'Pixel', 'lat': 18.52041, 'lon': 73.85674, 'accuracyM': 12, 'at': now},
+        {'phone': 'Galaxy M04 with a long name', 'lat': 18.52101, 'lon': 73.85690, 'accuracyM': 40, 'at': now - 300000},
+      ],
+      'senders': ['Sim-Fast'],
+      'sender': true,
+      'smsPermitted': true,
+      'locationPermitted': true,
+      'inService': false,
+      'hasTelephony': true,
+      'canText': false,
+      'simSignal': {'Sim-Fast': true, 'Sim-Mid': false, 'Sim-Slow': false},
+    },
   });
 
   final coordinator = MeshState.fromJson({
@@ -144,6 +173,8 @@ void main() {
           'plugins': PluginsScreen(engine: engine, initial: coordinator),
           'trust': TrustScreen(engine: engine, initial: coordinator),
           'diagnostics': DiagnosticsScreen(engine: engine),
+          'relay': RelayScreen(engine: engine, prefs: AppPrefs()..relayTo = '+91 98000 00000', simulated: true, initial: relayState),
+          'relay-empty': RelayScreen(engine: engine, prefs: AppPrefs(), initial: const MeshState()),
         };
         for (final MapEntry(key: name, value: page) in pages.entries) {
           await pump(tester, page, dark: dark, text: scale);
