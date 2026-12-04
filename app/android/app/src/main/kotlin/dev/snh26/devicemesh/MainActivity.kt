@@ -74,6 +74,26 @@ class MainActivity : FlutterActivity() {
                 }
                 "stop" -> { MeshEngine.stop(); result.success(null) }
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
+                // UI preferences (theme, onboarding done, device name): plain key/value, kept across launches.
+                "getUiPrefs" -> {
+                    val p = getSharedPreferences("ui", MODE_PRIVATE)
+                    result.success(mapOf(
+                        "themeMode" to p.getString("themeMode", "dark"),
+                        "onboarded" to p.getBoolean("onboarded", false),
+                        "deviceName" to p.getString("deviceName", null),
+                    ))
+                }
+                "setUiPref" -> {
+                    val key = call.argument<String>("key")!!
+                    val e = getSharedPreferences("ui", MODE_PRIVATE).edit()
+                    when (val v = call.argument<Any>("value")) {
+                        is Boolean -> e.putBoolean(key, v)
+                        is String -> e.putString(key, v)
+                        null -> e.remove(key)
+                    }
+                    e.apply()
+                    result.success(null)
+                }
                 "ban" -> { MeshEngine.ban(call.argument("id")!!); result.success(null) }
                 "setTrust" -> { MeshEngine.setTrust(call.arguments as Map<String, Any?>); result.success(null) }
                 "deny" -> { MeshEngine.deny(call.argument("id")!!); result.success(null) }

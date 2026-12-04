@@ -9,6 +9,10 @@ class JoinQr {
   final String code;
   final String mesh;
 
+  /// Returned by the scanner when the person chose to type the code instead.
+  static const manual = JoinQr('', '');
+  bool get isManual => code.isEmpty;
+
   String encode() => Uri(scheme: 'devicemesh', path: 'join', queryParameters: {'code': code, 'mesh': mesh}).toString();
 
   /// Null if [raw] isn't a DeviceMesh join code (e.g. someone scanned a different QR code).

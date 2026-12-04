@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
-import '../widgets/common.dart';
+import '../ui/components.dart';
 import 'fractal_screen.dart';
+import 'tabs/activity_tab.dart';
+import '../ui/illustrations.dart';
 
 /// Feature #5: plugins. New abilities (WebAssembly code) travel phone to phone over the mesh, signed by their publisher.
 /// Every phone checks a plugin itself and asks its user before installing; then the scheduler sends that plugin's
@@ -21,74 +23,100 @@ class PluginsScreen extends StatelessWidget {
       initialData: initial,
       builder: (context, snap) {
         final s = snap.data ?? initial;
-        final title = Theme.of(context).textTheme.titleMedium;
+        final text = Theme.of(context).textTheme;
         final connected = s.role == MeshRole.coordinator || s.workerState == WorkerJoinState.active;
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Plugins'),
-            bottom: s.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              const Text('A plugin is a small WebAssembly program that gives phones a new ability. It runs sealed off: '
-                  'no network, files, sensors or other apps, only the data of each task.'),
-              const SizedBox(height: 12),
-              for (final o in s.pluginOffers) PluginOfferCard(o, engine),
-              Text('Installed on this phone', style: title),
-              if (s.plugins.isEmpty)
-                const Padding(padding: EdgeInsets.all(8), child: Text('None yet. Publish one below, or accept one another phone shares.')),
-              for (final p in s.plugins) _InstalledTile(p, engine, connected: connected, idle: s.busy == null, simulated: s.simulated),
-              if (s.role == MeshRole.coordinator && s.plugins.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text('Who can run them', style: title),
-                const Text('The scheduler only sends a plugin\'s tasks to phones that installed it.'),
-                const SizedBox(height: 8),
-                for (final p in s.plugins) _WhoHasIt(p, s.workers),
-              ],
+        return PageScaffold(
+          title: 'Plugins',
+          simulated: s.simulated,
+          children: [
+            const FeatureHeader(Art.plugins, 'Signed add-ons that give phones new abilities, sealed off from the rest of the phone.'),
+            if (!connected) ...[
               const SizedBox(height: 16),
-              Text('Publish from this phone', style: title),
-              Text('Signed with this phone\'s publisher key ${s.publisherFingerprint}. Other phones show this fingerprint '
-                  'when they are asked: compare it with this screen.'),
-              for (final c in s.pluginCatalog.where((c) => !c.unsafeDemo))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.extension),
-                  title: Text(c.name),
-                  subtitle: Text(c.description),
-                  trailing: FilledButton.tonal(
-                    onPressed: connected ? () => engine.publishPlugin(c.id) : null,
-                    child: const Text('Sign & share'),
-                  ),
-                ),
-              const SizedBox(height: 16),
-              Text('Security demos', style: title),
-              const Text('Each phone checks every plugin itself. These show what it catches.'),
-              if (s.pluginCatalog.any((c) => c.id == 'julia'))
-                _DemoTile(
-                  icon: Icons.edit_note,
-                  title: 'Tampered plugin',
-                  subtitle: 'Shares a copy of "Julia set" with one byte of code changed after signing. '
-                      'Every phone rejects it: the code no longer matches the signature.',
-                  onPressed: connected ? () => engine.publishPlugin('julia', tamper: true) : null,
-                ),
-              for (final c in s.pluginCatalog.where((c) => c.unsafeDemo))
-                _DemoTile(
-                  icon: c.id == 'spin' ? Icons.all_inclusive : Icons.public_off,
-                  title: c.name,
-                  subtitle: c.description,
-                  onPressed: connected ? () => engine.publishPlugin(c.id) : null,
-                ),
-              if (!connected)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text('Start or join a mesh to share plugins.', style: TextStyle(color: Colors.orange)),
-                ),
-              const SizedBox(height: 16),
-              Text('Timeline', style: title),
-              Card(child: TimelineList(entries: s.timeline, max: 8)),
+              const Notice(tone: Tone.warning, title: 'Not connected', body: 'Join or start a mesh to share plugins.'),
             ],
-          ),
+            for (final o in s.pluginOffers) ...[const SizedBox(height: 16), PluginOfferCard(o, engine)],
+            const SectionHeader('Installed on this phone'),
+            if (s.plugins.isEmpty)
+              const EmptyState(
+                icon: Icons.extension_outlined,
+                title: 'No plugins yet',
+                body: 'Publish one below, or accept one another phone shares.',
+              ),
+            for (final p in s.plugins) ...[
+              _InstalledTile(p, engine, connected: connected, idle: s.busy == null, simulated: s.simulated),
+              const SizedBox(height: 10),
+            ],
+            if (s.role == MeshRole.coordinator && s.plugins.isNotEmpty) ...[
+              const SectionHeader(
+                'Who can run them',
+                subtitle: "The scheduler only sends a plugin's tasks to phones that installed it.",
+              ),
+              AppCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [for (final p in s.plugins) _WhoHasIt(p, s.workers)],
+                ),
+              ),
+            ],
+            const SectionHeader('Publish from this phone'),
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Your publisher key',
+                    style: text.labelMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 2),
+                  SelectableText(s.publisherFingerprint, style: AppThemeMono.of(context).copyWith(fontSize: 16)),
+                  const SizedBox(height: 6),
+                  Text('Shown to other phones before they install.', style: text.bodySmall),
+                  const SizedBox(height: 8),
+                  for (final c in s.pluginCatalog.where((c) => !c.unsafeDemo)) ...[
+                    const Divider(),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.extension_rounded),
+                      title: Text(c.name),
+                      subtitle: Text(c.description),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.tonalIcon(
+                        onPressed: connected ? () => engine.publishPlugin(c.id) : null,
+                        icon: const Icon(Icons.ios_share_rounded, size: 18),
+                        label: const Text('Sign & share'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SectionHeader(
+              'Security demos',
+              subtitle: 'Each phone checks every plugin itself. These show what it catches.',
+            ),
+            Card(
+              child: Column(
+                children: [
+                  if (s.pluginCatalog.any((c) => c.id == 'julia'))
+                    _DemoTile(
+                      icon: Icons.edit_note_rounded,
+                      title: 'Tampered plugin',
+                      subtitle: 'A copy of "Julia set" with one byte changed after signing. Every phone rejects it.',
+                      onPressed: connected ? () => engine.publishPlugin('julia', tamper: true) : null,
+                    ),
+                  for (final c in s.pluginCatalog.where((c) => c.unsafeDemo))
+                    _DemoTile(
+                      icon: c.id == 'spin' ? Icons.all_inclusive_rounded : Icons.public_off_rounded,
+                      title: c.name,
+                      subtitle: c.description,
+                      onPressed: connected ? () => engine.publishPlugin(c.id) : null,
+                    ),
+                ],
+              ),
+            ),
+          ],
         );
       },
     );
@@ -105,51 +133,77 @@ class PluginOfferCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final o = offer;
-    Widget ok(String text) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.check, size: 18, color: Colors.green),
-          const SizedBox(width: 6),
-          Expanded(child: Text(text)),
-        ]);
+    final s = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    Widget ok(String t) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.check_circle_rounded, size: 18, color: toneAccent(context, Tone.success)),
+          const SizedBox(width: 8),
+          Expanded(child: Text(t, style: text.bodyMedium)),
+        ],
+      ),
+    );
     return Card(
-      color: Theme.of(context).colorScheme.secondaryContainer,
+      color: s.primaryContainer.withValues(alpha: 0.45),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: s.primary.withValues(alpha: 0.5)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Icon(Icons.extension),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                o.installedVersion == null
-                    ? '${o.sharedBy} offers the plugin "${o.name}"'
-                    : '${o.sharedBy} offers an update: "${o.name}" v${o.installedVersion} → v${o.version}',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.extension_rounded, color: s.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    o.installedVersion == null
+                        ? '${o.sharedBy} offers "${o.name}"'
+                        : '${o.sharedBy} offers an update: "${o.name}" v${o.installedVersion} → v${o.version}',
+                    style: text.titleMedium,
+                  ),
+                ),
+              ],
             ),
-          ]),
-          const SizedBox(height: 6),
-          Text(o.description),
-          const SizedBox(height: 8),
-          ok('Signature valid: the code is exactly what the publisher signed'),
-          ok('No access to network, files, sensors or other apps'),
-          ok('Memory at most 16 MiB; stopped if a task runs over 10 s'),
-          const SizedBox(height: 8),
-          Text(
-            o.trusted
-                ? 'Publisher ${o.publisher} (already trusted on this phone)'
-                : 'New publisher ${o.publisher}. Installing means you trust it: check this matches the publisher\'s screen.',
-            style: TextStyle(fontWeight: o.trusted ? FontWeight.normal : FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            TextButton(onPressed: () => engine.declinePlugin(o.offerId), child: const Text('Decline')),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: () => engine.acceptPlugin(o.offerId),
-              child: Text(o.trusted ? 'Install' : 'Trust & install'),
+            const SizedBox(height: 8),
+            Text(o.description, style: text.bodyMedium?.copyWith(color: s.onSurfaceVariant)),
+            const SizedBox(height: 12),
+            ok('Signature valid: the code is exactly what the publisher signed'),
+            ok('No access to network, files, sensors or other apps'),
+            ok('Memory at most 16 MiB; stopped if a task runs over 10 s'),
+            const SizedBox(height: 6),
+            Text(
+              o.trusted
+                  ? 'Publisher (already trusted here)'
+                  : 'New publisher: check it matches the publisher\'s screen',
+              style: text.labelMedium?.copyWith(color: o.trusted ? s.onSurfaceVariant : s.onSurface),
             ),
-          ]),
-        ]),
+            const SizedBox(height: 2),
+            SelectableText(o.publisher, style: AppThemeMono.of(context).copyWith(fontSize: 15)),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(onPressed: () => engine.declinePlugin(o.offerId), child: const Text('Decline')),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => engine.acceptPlugin(o.offerId),
+                    child: Text(o.trusted ? 'Install' : 'Trust & install', textAlign: TextAlign.center),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -166,28 +220,78 @@ class _InstalledTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${p.name}  v${p.version}', style: Theme.of(context).textTheme.titleSmall),
-          Text(p.description),
+    final text = Theme.of(context).textTheme;
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(p.name, style: text.titleSmall)),
+              StatusPill('v${p.version}'),
+            ],
+          ),
           const SizedBox(height: 4),
-          Text('Ability ${p.kind} · ${p.bytes} bytes · publisher ${p.publisher}${p.mine ? ' (this phone)' : ''}',
-              style: Theme.of(context).textTheme.bodySmall),
-          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            TextButton(onPressed: () => engine.removePlugin(p.id), child: const Text('Remove')),
-            TextButton(onPressed: connected ? () => engine.sharePlugin(p.id) : null, child: const Text('Share')),
-            FilledButton.tonal(
+          Text(p.description, style: text.bodySmall),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              StatusPill(p.kind, icon: Icons.bolt_rounded),
+              StatusPill('${p.bytes} bytes', icon: Icons.memory_rounded),
+              if (p.mine) const StatusPill('Published here', tone: Tone.primary, icon: Icons.verified_rounded),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('Publisher ${p.publisher}', style: text.bodySmall?.copyWith(fontFamily: 'RobotoMono')),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
               onPressed: connected && idle
-                  ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => FractalScreen(engine: engine, simulated: simulated, kind: p.kind, title: p.name),
-                      ))
+                  ? () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            FractalScreen(engine: engine, simulated: simulated, kind: p.kind, title: p.name),
+                      ),
+                    )
                   : null,
-              child: const Text('Run across the mesh'),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('Run across the mesh'),
             ),
-          ]),
-        ]),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: connected ? () => engine.sharePlugin(p.id) : null,
+                  icon: const Icon(Icons.ios_share_rounded, size: 18),
+                  label: const Text('Share'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final ok = await confirmAction(
+                      context,
+                      title: 'Remove "${p.name}"?',
+                      body:
+                          'This phone stops offering it to the mesh. You can install it again when someone shares it.',
+                      confirmLabel: 'Remove',
+                      destructive: true,
+                    );
+                    if (ok) engine.removePlugin(p.id);
+                  },
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  label: const Text('Remove'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -203,18 +307,30 @@ class _WhoHasIt extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(p.name),
-        Wrap(spacing: 6, runSpacing: 4, children: [
-          for (final w in workers)
-            Chip(
-              avatar: Icon(w.kinds.contains(p.kind) ? Icons.check_circle : Icons.remove_circle_outline,
-                  size: 18, color: w.kinds.contains(p.kind) ? Colors.green : Colors.grey),
-              label: Text(w.name),
-              visualDensity: VisualDensity.compact,
-            ),
-        ]),
-      ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(p.name),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final w in workers)
+                Chip(
+                  avatar: Icon(
+                    w.kinds.contains(p.kind) ? Icons.check_circle : Icons.remove_circle_outline,
+                    size: 18,
+                    color: w.kinds.contains(p.kind)
+                        ? toneAccent(context, Tone.success)
+                        : Theme.of(context).colorScheme.outline,
+                  ),
+                  label: Text(w.name),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -229,10 +345,10 @@ class _DemoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon, color: Colors.redAccent),
-        title: Text(title),
-        subtitle: Text(subtitle),
-        trailing: OutlinedButton(onPressed: onPressed, child: const Text('Share')),
-      );
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(icon, color: Theme.of(context).colorScheme.error),
+    title: Text(title),
+    subtitle: Text(subtitle),
+    trailing: OutlinedButton(onPressed: onPressed, child: const Text('Share')),
+  );
 }

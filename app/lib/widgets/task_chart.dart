@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
+import '../ui/components.dart';
 
 /// Feature #8: live task chart. One lane per phone; each task is a bar from the moment the coordinator sent it to the
 /// moment its result arrived. The solid end is the compute time the phone measured; the light part is waiting in that
@@ -60,7 +61,7 @@ class TaskChart extends StatelessWidget {
           },
           child: CustomPaint(
             size: Size(box.maxWidth, phones.length * _lane),
-            painter: _ChartPainter(spans, phones, x, Theme.of(context).textTheme.bodySmall!),
+            painter: _ChartPainter(spans, phones, x, Theme.of(context).textTheme.bodySmall!, Theme.of(context).colorScheme.outlineVariant),
           ),
         );
       }),
@@ -71,19 +72,19 @@ class TaskChart extends StatelessWidget {
         const Spacer(),
         Text('${(axisMs / 1000).toStringAsFixed(1)} s', style: small),
       ]),
-      Text('Solid: computing on the phone · light: waiting in its queue and on the radio. Tap a bar: why that phone?',
-          style: small),
+      Text('Solid = computing · light = waiting · tap a bar for details', style: small),
     ]);
   }
 }
 
 class _ChartPainter extends CustomPainter {
-  _ChartPainter(this.spans, this.phones, this.x, this.text);
+  _ChartPainter(this.spans, this.phones, this.x, this.text, this.grid);
 
   final List<TaskSpan> spans;
   final List<String> phones;
   final double Function(int ms) x;
   final TextStyle text;
+  final Color grid;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -97,7 +98,7 @@ class _ChartPainter extends CustomPainter {
       )..layout(maxWidth: TaskChart._nameWidth - 6);
       tp.paint(canvas, Offset(0, top + (TaskChart._lane - tp.height) / 2));
       canvas.drawLine(Offset(TaskChart._nameWidth, top + TaskChart._lane - 1), Offset(size.width, top + TaskChart._lane - 1),
-          Paint()..color = Colors.grey.withValues(alpha: 0.2));
+          Paint()..color = grid);
     }
     const h = TaskChart._lane - 8;
     double topOf(TaskSpan s) => phones.indexOf(s.phone) * TaskChart._lane + 4;
@@ -168,7 +169,7 @@ void showWhySheet(BuildContext context, TaskSpan s, String title) {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(o.chosen ? Icons.check_circle : (o.estMs == null ? Icons.block : Icons.radio_button_unchecked),
-                      color: o.chosen ? Colors.green : (o.estMs == null ? Colors.grey : phoneColor(o.phone))),
+                      color: o.chosen ? toneAccent(context, Tone.success) : (o.estMs == null ? Theme.of(context).colorScheme.outline : phoneColor(o.phone))),
                   title: Text(o.phone, style: TextStyle(fontWeight: o.chosen ? FontWeight.bold : FontWeight.normal)),
                   subtitle: Text(o.note),
                   trailing: Text(o.estMs == null ? '—' : est(o.estMs!)),

@@ -4,6 +4,33 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-019 — UI/UX revamp: graphite + signal orange, onboarding + four tabs, accessibility built in
+**Date:** 4 Dec 2026 (participant's choices: colours, dark-first theme, fonts, structure)
+**Decision:** Replace the development-style screens with a production design system (`app/lib/ui/`).
+- *Look:* graphite neutrals with one signal-orange action colour; dark first, with a light theme in Settings
+  (Dark / Light / System, remembered). Manrope for UI text, Roboto Mono for numbers and codes; both bundled (offline).
+  The simulator banner uses a violet "info" tone, never orange, so it can't be confused with an action.
+- *Structure:* first launch shows a 3-step welcome (what it is, permissions and radios, name this phone). Outside a mesh,
+  a start screen offers Start a mesh, Scan QR, Enter code and the simulator; rarely used options are folded under
+  Advanced. In a mesh, four tabs: Home (status, things that need you, use-case tiles), Mesh (QR invite with a
+  full-screen mode, approvals, live diagram, a card per phone with a ⋮ menu), Activity (timeline, jobs, what ran here)
+  and Settings (trust controls, plugins, theme, diagnostics, about and licences).
+- *UX fixes:* leaving or ending a mesh asks first; status always has words or an icon, not just colour; disabled tiles
+  say why; plurals; long names and 200 % text wrap instead of overflowing; the scanner (QR join was too slow on a budget
+  phone in the 3 Dec session) uses 720p + auto-zoom, a framed target, torch, and an "Enter the code instead" fallback.
+- *Accessibility:* every text/background pair meets WCAG AA in both themes (checked with a script: lowest 4.6:1);
+  phone colours meet 3:1 against both themes' surfaces; touch targets ≥ 48 dp; screen-reader labels for diagrams, codes
+  (read digit by digit), the QR code and live status (live regions); layout tests render every main screen in both themes
+  at 100 % and 200 % text size and fail on any overflow.
+- *Illustrations:* infographic-style art for each use case (tile headers and screen banners), the welcome and start
+  screens and trust controls, drawn in code (`ui/illustrations.dart`): sharp at any size, no image files, theme-aware, and
+  using the same phone colours as the live screens. Decorative, so hidden from screen readers.
+- *Copy:* helper text cut to one line wherever it explained the implementation instead of helping the user.
+**Why:** Judging is remote, so the video and how the app looks carry most of the score; the app has to look and behave
+like a finished product, and be usable by everyone.
+**Trade-offs:** About 1.1 MB of bundled fonts; theme and onboarding state are stored through the native channel instead
+of a preferences package (one less dependency).
+
 ## D-018 — Join by QR code: the QR holds the pairing code
 **Date:** 3 Dec 2026
 **Decision:** Feature #7. The coordinator's screen shows a QR code with `devicemesh:join?code=<pairing code>&mesh=<name>`.

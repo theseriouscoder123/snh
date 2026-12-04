@@ -286,9 +286,16 @@ class JobFailed extends JobEvent {
 /// phones are first seen (a name hash gave two of the first phones the same colour), so up to 8 phones never clash.
 Color phoneColor(String phone) => _phoneColors.putIfAbsent(phone, () => _palette8[_phoneColors.length % _palette8.length]);
 
+/// The phone colours, in hand-out order (illustrations use them so they match the live screens).
+const List<Color> phonePalette = _palette8;
+
+/// Distinct hues, none close to the orange action colour (so "a phone" never looks like "a button"). Phone colours
+/// always come with the phone's name, so nobody has to tell colours apart.
+/// Mid-tone on purpose: each is at least 3:1 against both the light surfaces and the graphite cards (WCAG non-text
+/// contrast), and dark text on any of them is at least 4.5:1.
 const _palette8 = [
-  Color(0xFF26A69A), Color(0xFFFF7043), Color(0xFF7E57C2), Color(0xFFFFCA28),
-  Color(0xFF42A5F5), Color(0xFFEC407A), Color(0xFF9CCC65), Color(0xFF8D6E63),
+  Color(0xFF3A8FE8), Color(0xFF1A9758), Color(0xFFD9559F), Color(0xFFA87A00),
+  Color(0xFF8F6FF2), Color(0xFF139C96), Color(0xFF6E8F1F), Color(0xFF6F7FA8),
 ];
 final Map<String, Color> _phoneColors = {};
 
@@ -437,7 +444,9 @@ String kindLabel(String kind) => switch (kind) {
       'fetch' => 'Shared internet',
       'label' => 'Photo analysis',
       'interpreter' => 'Live interpreter',
-      _ => 'Hash job',
+      'hash' => 'Benchmark',
+      _ when kind.startsWith('plugin.') => 'Plugin: ${kind.substring(7)}',
+      _ => kind,
     };
 
 /// Feature #8: the tasks of the latest job of each kind, with timing and "why this phone", for the live task chart.

@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
+import '../ui/components.dart';
 import '../widgets/common.dart';
 import '../widgets/task_chart.dart';
 import '../engine/models.dart';
+import '../ui/illustrations.dart';
 
 /// Use case B: phones without internet use the one phone that has it. Only phones that currently advertise internet
 /// (capability 'fetch') receive these tasks, and only allow-listed HTTPS hosts can be reached.
@@ -97,58 +99,66 @@ class _GatewayScreenState extends State<GatewayScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Shared internet'),
-        bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
-      ),
-      body: StreamBuilder<MeshState>(
-        stream: widget.engine.states,
-        builder: (context, snap) {
-          final state = snap.data ?? const MeshState();
-          final online = state.workers.where((w) => w.hasInternet).toList();
-          final idle = state.busy == null;
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              const Text('Phones without internet send small requests through a phone that has it. '
-                  'Only allow-listed services can be reached, so the gateway phone is never an open proxy.'),
-              const SizedBox(height: 12),
-              Card(
-                child: ListTile(
-                  leading: Icon(online.isEmpty ? Icons.wifi_off : Icons.wifi,
-                      color: online.isEmpty ? Theme.of(context).colorScheme.error : Colors.green),
-                  title: Text(online.isEmpty
-                      ? 'No phone in the mesh has internet right now'
-                      : 'Internet via: ${online.map((w) => w.name).join(', ')}'),
-                  subtitle: online.isEmpty ? const Text('Requests will wait until a phone with internet joins.') : null,
-                ),
+    return StreamBuilder<MeshState>(
+      stream: widget.engine.states,
+      builder: (context, snap) {
+        final state = snap.data ?? const MeshState();
+        final online = state.workers.where((w) => w.hasInternet).toList();
+        final idle = state.busy == null;
+        final text = Theme.of(context).textTheme;
+        return PageScaffold(
+          title: 'Shared internet',
+          simulated: widget.simulated,
+          children: [
+            const FeatureHeader(Art.internet, 'Phones without a connection go online through one that has it.'),
+            const SizedBox(height: 8),
+            online.isEmpty
+                ? const Notice(
+                    tone: Tone.warning,
+                    icon: Icons.wifi_off_rounded,
+                    title: 'No phone has internet right now',
+                    body: 'Requests wait until a phone with internet joins.')
+                : Notice(
+                    tone: Tone.success,
+                    icon: Icons.public_rounded,
+                    title: 'Online through ${online.map((w) => w.name).join(', ')}',
+                    body: 'Other phones reach the internet through ${online.length == 1 ? 'it' : 'them'}.'),
+            const SizedBox(height: 16),
+            Row(children: [
+              Expanded(
+                child: FilledButton.icon(
+                    onPressed: idle ? _weather : null, icon: const Icon(Icons.cloud_rounded), label: const Text('Weather ×4')),
               ),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, children: [
-                FilledButton.icon(
-                    onPressed: idle ? _weather : null, icon: const Icon(Icons.cloud), label: const Text('Weather, 4 cities')),
-                OutlinedButton.icon(
-                    onPressed: idle ? _check : null, icon: const Icon(Icons.network_check), label: const Text('Internet check ×5')),
-              ]),
-              const SizedBox(height: 12),
-              if (_error != null) Text('Failed: $_error', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-              if (_ms != null) Text('All answered in $_ms ms'),
-              if (_rows.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                PhoneShareBar(counts: {
-                  for (final r in _rows.where((r) => r.phone != null))
-                    r.phone!: _rows.where((x) => x.phone == r.phone).length,
-                }, total: _rows.length),
-              ],
-              for (final r in _rows) _ResultTile(r),
-              JobTaskChart(log: widget.engine.tasks, kinds: const {'fetch'}, label: (s) => 'Request ${s.task + 1}'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                    onPressed: idle ? _check : null, icon: const Icon(Icons.network_check_rounded), label: const Text('Check ×5')),
+              ),
+            ]),
+            if (_error != null) ...[
               const SizedBox(height: 16),
-              Text('Weather data by Open-Meteo.com (CC BY 4.0)', style: Theme.of(context).textTheme.bodySmall),
+              Notice(tone: Tone.error, title: 'The job failed', body: _error),
             ],
-          );
-        },
-      ),
+            if (_ms != null) ...[
+              const SizedBox(height: 16),
+              Semantics(liveRegion: true, child: Text('All answered in $_ms ms', style: text.titleSmall)),
+            ],
+            if (_rows.isNotEmpty) ...[
+              const SectionHeader('Results', top: 20),
+              PhoneShareBar(counts: {
+                for (final r in _rows.where((r) => r.phone != null))
+                  r.phone!: _rows.where((x) => x.phone == r.phone).length,
+              }, total: _rows.length),
+              const SizedBox(height: 12),
+              for (final r in _rows) ...[_ResultTile(r), const SizedBox(height: 8)],
+            ],
+            const SizedBox(height: 8),
+            JobTaskChart(log: widget.engine.tasks, kinds: const {'fetch'}, label: (s) => 'Request ${s.task + 1}'),
+            const SizedBox(height: 16),
+            Text('Weather data by Open-Meteo.com (CC BY 4.0)', style: text.bodySmall),
+          ],
+        );
+      },
     );
   }
 }
@@ -171,9 +181,15 @@ class _ResultTile extends StatelessWidget {
     } else {
       detail = 'online (HTTP ${o.status}) · ${o.ms} ms';
     }
+    final s = Theme.of(context).colorScheme;
     return Card(
       child: ListTile(
-        leading: CircleAvatar(backgroundColor: r.phone == null ? Colors.grey : phoneColor(r.phone!)),
+        leading: Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(color: r.phone == null ? s.outline : phoneColor(r.phone!), borderRadius: BorderRadius.circular(4)),
+        ),
+        minLeadingWidth: 12,
         title: Text(r.label),
         subtitle: Text(r.phone == null ? detail : '$detail\nvia ${r.phone}'),
         isThreeLine: r.phone != null,

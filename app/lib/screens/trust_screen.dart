@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
+import '../ui/components.dart';
+import 'tabs/activity_tab.dart';
+import '../ui/illustrations.dart';
 
 /// Feature #9: the owner decides when this phone helps the mesh, and sees everything it ran.
 class TrustScreen extends StatelessWidget {
@@ -18,123 +21,99 @@ class TrustScreen extends StatelessWidget {
       builder: (context, snap) {
         final s = snap.data ?? initial;
         final t = s.trust;
-        final title = Theme.of(context).textTheme.titleMedium;
+        final text = Theme.of(context).textTheme;
         void set(TrustSettings n) => engine.setTrust(n);
-        return Scaffold(
-          appBar: AppBar(title: const Text('Trust controls')),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Card(
-                color: s.pausedReason == null
-                    ? Colors.green.withValues(alpha: 0.12)
-                    : Colors.orange.withValues(alpha: 0.18),
-                child: ListTile(
-                  leading: Icon(
-                    s.pausedReason == null
-                        ? Icons.volunteer_activism
-                        : Icons.pause_circle,
-                  ),
-                  title: Text(
-                    s.pausedReason == null
-                        ? 'This phone is helping the mesh'
-                        : 'Not taking work: ${s.pausedReason}',
-                  ),
-                  subtitle: Text(
-                    'Checked on this phone at every heartbeat (once a second). '
-                    'The coordinator only sees "paused" and the reason.${_thermalText(s.thermal)}',
-                  ),
+        final paused = s.pausedReason;
+        return PageScaffold(
+          title: 'Trust controls',
+          children: [
+            const ArtPanel(Art.trust, height: 140),
+            const SizedBox(height: 16),
+            Notice(
+              tone: paused == null ? Tone.success : Tone.warning,
+              icon: paused == null ? Icons.volunteer_activism_rounded : Icons.pause_circle_rounded,
+              title: paused == null ? 'This phone is helping the mesh' : 'Not taking work: $paused',
+              body: 'Others only see that it\'s paused, and why.${_thermalText(s.thermal)}',
+            ),
+            const SectionHeader('When this phone helps', top: 24),
+            Card(
+              child: Column(children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.pause_circle_outline_rounded),
+                  title: const Text('Pause sharing'),
+                  subtitle: const Text('Running tasks finish first.'),
+                  value: t.pausedByUser,
+                  onChanged: (v) => set(t.copyWith(pausedByUser: v)),
                 ),
-              ),
-              SwitchListTile(
-                title: const Text('Pause sharing'),
-                subtitle: const Text(
-                  'Tasks already running finish; no new ones arrive.',
+                const Divider(indent: 56),
+                SwitchListTile(
+                  secondary: const Icon(Icons.power_rounded),
+                  title: const Text('Only while charging'),
+                  value: t.chargingOnly,
+                  onChanged: (v) => set(t.copyWith(chargingOnly: v)),
                 ),
-                value: t.pausedByUser,
-                onChanged: (v) => set(t.copyWith(pausedByUser: v)),
-              ),
-              SwitchListTile(
-                title: const Text('Only while charging'),
-                value: t.chargingOnly,
-                onChanged: (v) => set(t.copyWith(chargingOnly: v)),
-              ),
-              ListTile(
-                title: Text('Battery floor: ${t.batteryFloorPct}%'),
-                subtitle: Slider(
+              ]),
+            ),
+            const SizedBox(height: 12),
+            AppCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: Text('Battery floor', style: text.titleSmall)),
+                  Text(t.batteryFloorPct == 0 ? 'Off' : '${t.batteryFloorPct}%', style: AppThemeMono.of(context)),
+                ]),
+                Slider(
                   value: t.batteryFloorPct.toDouble(),
                   max: 50,
                   divisions: 10,
                   label: '${t.batteryFloorPct}%',
+                  semanticFormatterCallback: (v) => 'Stop below ${v.round()} percent battery',
                   onChanged: (v) => set(t.copyWith(batteryFloorPct: v.round())),
                 ),
-              ),
-              ListTile(
-                title: Text(
-                  t.cpuCapPct == 100
-                      ? 'CPU for the mesh: no limit'
-                      : 'CPU for the mesh: ${t.cpuCapPct}% of the time',
+                Text('Stops taking work below this level, unless charging.', style: text.bodySmall),
+              ]),
+            ),
+            const SizedBox(height: 12),
+            AppCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  Expanded(child: Text('CPU for the mesh', style: text.titleSmall)),
+                  Text(t.cpuCapPct == 100 ? 'No limit' : '${t.cpuCapPct}%', style: AppThemeMono.of(context)),
+                ]),
+                Slider(
+                  value: t.cpuCapPct.toDouble(),
+                  min: 25,
+                  max: 100,
+                  divisions: 3,
+                  label: '${t.cpuCapPct}%',
+                  semanticFormatterCallback: (v) => v >= 100 ? 'No CPU limit' : 'Use the CPU ${v.round()} percent of the time',
+                  onChanged: (v) => set(t.copyWith(cpuCapPct: v.round())),
                 ),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Slider(
-                      value: t.cpuCapPct.toDouble(),
-                      min: 25,
-                      max: 100,
-                      divisions: 3,
-                      label: '${t.cpuCapPct}%',
-                      onChanged: (v) => set(t.copyWith(cpuCapPct: v.round())),
-                    ),
-                    const Text(
-                      'After each task the phone rests in proportion, so the scheduler sees it as slower and '
-                      'sends it less. When the phone gets warm, the cap drops to 50%; when it gets hot, it stops.',
-                    ),
-                  ],
-                ),
+                Text('Lowers automatically when the phone gets warm.', style: text.bodySmall),
+              ]),
+            ),
+            SectionHeader('What ran on this phone',
+                subtitle: '${plural(s.tasksRunHere, 'task')} this session, newest first. Inputs and results are not kept.'),
+            if (s.ranHere.isEmpty)
+              const EmptyState(icon: Icons.smartphone_rounded, title: 'Nothing has run here yet')
+            else
+              AppCard(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(children: [for (final r in s.ranHere) RanHereRow(r)]),
               ),
-              const SizedBox(height: 16),
-              Text(
-                'What ran on this phone (${s.tasksRunHere} task${s.tasksRunHere == 1 ? '' : 's'} this session)',
-                style: title,
-              ),
-              const Text(
-                'Every task this phone ran for the mesh, newest first. Inputs and results are not kept.',
-              ),
-              if (s.ranHere.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text('Nothing yet.'),
-                ),
-              for (final r in s.ranHere)
-                ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    r.ok ? Icons.check : Icons.close,
-                    color: r.ok ? Colors.green : Colors.red,
-                  ),
-                  title: Text(r.what),
-                  subtitle: r.error == null ? null : Text(r.error!),
-                  trailing: Text(
-                    '${r.seconds.toStringAsFixed(1)} s · ${r.ms} ms',
-                  ),
-                ),
-            ],
-          ),
+          ],
         );
       },
     );
   }
 
   static String _thermalText(int t) => switch (t) {
-    0 || 1 => '',
-    2 => '\nWarm: CPU capped at 50%.',
-    _ => '\nHot: paused to cool down.',
-  };
+        0 || 1 => '',
+        2 => '\nWarm: CPU limited to 50%.',
+        _ => '\nHot: paused to cool down.',
+      };
 }
 
-/// Feature #9: shown at the top while the mesh is using this phone's microphone or camera. Never silent.
+/// Feature #9: shown at the top of every screen while the mesh is using this phone's microphone or camera.
 class InUseBanner extends StatelessWidget {
   const InUseBanner(this.inUse, {super.key});
 
@@ -143,30 +122,22 @@ class InUseBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (inUse.isEmpty) return const SizedBox.shrink();
+    final s = Theme.of(context).colorScheme;
     // Material: it sits above every screen (outside any Scaffold), so it brings its own text style.
-    return Material(
-      color: Colors.red.shade700,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Row(
-          children: [
-            Icon(
-              inUse.contains('camera') ? Icons.videocam : Icons.mic,
-              color: Colors.white,
-              size: 18,
-            ),
-            const SizedBox(width: 8),
+    return Semantics(
+      liveRegion: true,
+      child: Material(
+        color: s.error,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: kPagePadding, vertical: 8),
+          child: Row(children: [
+            Icon(inUse.contains('camera') ? Icons.videocam_rounded : Icons.mic_rounded, color: s.onError, size: 18),
+            const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                'The mesh is using this phone\'s ${inUse.join(' and ')} right now',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                ),
-              ),
+              child: Text('The mesh is using this phone\'s ${inUse.join(' and ')}',
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(color: s.onError)),
             ),
-          ],
+          ]),
         ),
       ),
     );

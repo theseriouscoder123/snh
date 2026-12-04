@@ -5,8 +5,9 @@ import 'package:flutter/material.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
-import '../widgets/common.dart';
+import '../ui/components.dart';
 import '../widgets/task_chart.dart';
+import '../ui/illustrations.dart';
 
 /// Feature #2: a live interpreter where each step runs on a different phone, offline:
 /// listen (mic phone) → speech-to-text → translate → speak (speaker phone).
@@ -101,113 +102,106 @@ class _InterpreterScreenState extends State<InterpreterScreen> {
         final pins = [for (var i = 0; i < 4; i++) capable[i].contains(_pins[i]) ? _pins[i] : null];
         final local = [for (final w in state.workers) if (w.isLocal) w.name].firstOrNull;
         final sentences = _sentences.values.toList()..sort((a, b) => b.number.compareTo(a.number));
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Live interpreter'),
-            bottom: widget.simulated
-                ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner())
-                : null,
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              const Text('Each step runs on a different phone, with no internet: one phone listens, another turns speech '
-                  'into text, a third translates and a fourth speaks. While one sentence is translated, the next is '
-                  'already being recorded.'),
-              const SizedBox(height: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'HI_EN', label: Text('Hindi → English')),
-                  ButtonSegment(value: 'EN_HI', label: Text('English → Hindi')),
-                ],
-                selected: {_direction},
-                onSelectionChanged: running ? null : (v) => setState(() => _direction = v.first),
+        return PageScaffold(
+          title: 'Live interpreter',
+          simulated: widget.simulated,
+          bottomBar: Row(children: [
+            Expanded(
+              flex: 3,
+              child: FilledButton.icon(
+                style: running
+                    ? FilledButton.styleFrom(
+                        backgroundColor: Theme.of(context).colorScheme.error,
+                        foregroundColor: Theme.of(context).colorScheme.onError)
+                    : null,
+                onPressed: running
+                    ? widget.engine.stopInterpreter
+                    : (idle && missing.isEmpty ? () => widget.engine.startInterpreter(direction: _direction, pins: pins) : null),
+                icon: Icon(running ? Icons.stop_rounded : Icons.mic_rounded),
+                label: Text(running ? 'Stop' : 'Start interpreting'),
               ),
-              const SizedBox(height: 12),
-              for (var i = 0; i < 4; i++)
-                _StageCard(
-                  icon: _stageIcons[i],
-                  title: _stageNames[i],
-                  phones: capable[i],
-                  pinned: pins[i],
-                  enabled: !running,
-                  onPin: (p) => setState(() => _pins[i] = p),
-                ),
-              if (missing.isEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: running ? null : () => setState(() => _pins.setAll(0, spread(capable, local))),
-                    icon: const Icon(Icons.call_split),
-                    label: const Text('Spread across phones (one step per phone)'),
-                  ),
-                ),
-              if (missing.isNotEmpty)
-                Card(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  child: ListTile(
-                    leading: const Icon(Icons.warning_amber),
-                    title: Text('No phone can do: ${missing.join(', ')}'),
-                    subtitle: Text(missing.contains('Translate')
-                        ? 'Download offline translation on at least one phone (needs internet once).'
-                        : 'Check microphone permission and that the speech models finished loading.'),
-                  ),
-                ),
-              if (!state.translationReady)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: state.translationDownloading ? null : widget.engine.downloadTranslation,
-                    icon: state.translationDownloading
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.download),
-                    label: Text(state.translationDownloading
-                        ? 'Downloading translation models…'
-                        : 'Download offline translation on this phone (~60 MB)'),
-                  ),
-                ),
-              const SizedBox(height: 8),
-              Row(children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: running
-                        ? widget.engine.stopInterpreter
-                        : (idle && missing.isEmpty
-                            ? () => widget.engine.startInterpreter(direction: _direction, pins: pins)
-                            : null),
-                    icon: Icon(running ? Icons.stop : Icons.play_arrow),
-                    label: Text(running ? 'Stop' : 'Start interpreting'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: idle && missing.isEmpty
-                      ? () => widget.engine.interpreterSelfTest(direction: _direction, pins: pins)
-                      : null,
-                  child: const Text('Self-test'),
-                ),
-              ]),
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
-                child: Text('Self-test uses a synthesized voice instead of a person, to check every phone\'s part.',
-                    style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: OutlinedButton(
+                onPressed: idle && missing.isEmpty ? () => widget.engine.interpreterSelfTest(direction: _direction, pins: pins) : null,
+                child: const Text('Self-test'),
               ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text('Failed: $_error', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                ),
-              if (running && sentences.isEmpty)
-                const Padding(padding: EdgeInsets.only(top: 16), child: Text('Listening… speak a sentence, then pause.')),
+            ),
+          ]),
+          children: [
+            const FeatureHeader(Art.interpreter, 'Speak in one language, hear the other. Each step runs on a different phone.'),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'HI_EN', label: Text('Hindi → English')),
+                ButtonSegment(value: 'EN_HI', label: Text('English → Hindi')),
+              ],
+              selected: {_direction},
+              showSelectedIcon: false,
+              onSelectionChanged: running ? null : (v) => setState(() => _direction = v.first),
+            ),
+            SectionHeader(
+              'Pipeline',
+              top: 20,
+              action: missing.isEmpty
+                  ? TextButton.icon(
+                      onPressed: running ? null : () => setState(() => _pins.setAll(0, spread(capable, local))),
+                      icon: const Icon(Icons.call_split_rounded, size: 18),
+                      label: const Text('Spread out'),
+                    )
+                  : null,
+            ),
+            for (var i = 0; i < 4; i++)
+              _StageCard(
+                step: i + 1,
+                last: i == 3,
+                icon: _stageIcons[i],
+                title: _stageNames[i],
+                phones: capable[i],
+                pinned: pins[i],
+                enabled: !running,
+                onPin: (p) => setState(() => _pins[i] = p),
+              ),
+            if (missing.isNotEmpty) ...[
               const SizedBox(height: 8),
-              for (final s in sentences) _SentenceCard(s, _stageIcons),
-              JobTaskChart(
-                log: widget.engine.tasks,
-                kinds: const {'interpreter'},
-                label: (s) => 'Sentence ${s.task + 1}, ${const ['listen', 'speech-to-text', 'translate', 'speak'][s.stage.clamp(0, 3)]}',
+              Notice(
+                tone: Tone.warning,
+                title: 'No phone can do: ${missing.join(', ')}',
+                body: missing.contains('Translate')
+                    ? 'Add offline translation on at least one phone (needs internet once).'
+                    : 'Check microphone permission and that the speech models have loaded.',
               ),
             ],
-          ),
+            if (!state.translationReady) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: state.translationDownloading ? null : widget.engine.downloadTranslation,
+                icon: state.translationDownloading
+                    ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.download_rounded),
+                label: Text(state.translationDownloading ? 'Downloading translation…' : 'Add offline translation here (~60 MB)'),
+              ),
+            ],
+
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Notice(tone: Tone.error, title: 'The interpreter stopped', body: _error),
+            ],
+            if (running && sentences.isEmpty) ...[
+              const SizedBox(height: 16),
+              const Notice(tone: Tone.primary, icon: Icons.graphic_eq_rounded, title: 'Listening…', body: 'Speak a sentence, then pause.'),
+            ],
+            if (sentences.isNotEmpty) const SectionHeader('Sentences'),
+            for (final s in sentences) ...[_SentenceCard(s, _stageIcons), const SizedBox(height: 10)],
+            const SizedBox(height: 6),
+            JobTaskChart(
+              log: widget.engine.tasks,
+              kinds: const {'interpreter'},
+              label: (s) => 'Sentence ${s.task + 1}, ${const ['listen', 'speech-to-text', 'translate', 'speak'][s.stage.clamp(0, 3)]}',
+            ),
+          ],
         );
       },
     );
@@ -238,6 +232,8 @@ List<String?> spread(List<List<String>> capable, String? thisPhone) {
 
 class _StageCard extends StatelessWidget {
   const _StageCard({
+    required this.step,
+    required this.last,
     required this.icon,
     required this.title,
     required this.phones,
@@ -246,6 +242,8 @@ class _StageCard extends StatelessWidget {
     required this.onPin,
   });
 
+  final int step;
+  final bool last;
   final IconData icon;
   final String title;
   final List<String> phones;
@@ -256,35 +254,56 @@ class _StageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      child: ListTile(
-        leading: Icon(icon, color: phones.isEmpty ? scheme.error : scheme.primary),
-        title: Text(title),
-        subtitle: phones.isEmpty
-            ? Text('no phone can do this yet', style: TextStyle(color: scheme.error))
-            : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Wrap(spacing: 8, runSpacing: 2, children: [
-                  for (final p in phones)
-                    Row(mainAxisSize: MainAxisSize.min, children: [
-                      CircleAvatar(radius: 5, backgroundColor: phoneColor(p)),
-                      const SizedBox(width: 3),
-                      Text(p, style: const TextStyle(fontSize: 12)),
-                    ]),
-                ]),
+    final text = Theme.of(context).textTheme;
+    final none = phones.isEmpty;
+    return IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // Step number with a connector line to the next step.
+        SizedBox(
+          width: 36,
+          child: Column(children: [
+            Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: none ? scheme.errorContainer : scheme.primaryContainer, shape: BoxShape.circle),
+              child: Text('$step', style: text.labelLarge?.copyWith(color: none ? scheme.onErrorContainer : scheme.onPrimaryContainer)),
+            ),
+            if (!last) Expanded(child: Container(width: 2, color: scheme.outlineVariant)),
+          ]),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: AppCard(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  const Text('Runs on: ', style: TextStyle(fontSize: 13)),
-                  DropdownButton<String?>(
-                    value: pinned,
+                  Icon(icon, size: 20, color: none ? scheme.error : scheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(title, style: text.titleSmall)),
+                  if (none) const StatusPill('No phone', tone: Tone.error, icon: Icons.block_rounded),
+                ]),
+                if (!none) ...[
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String?>(
+                    initialValue: pinned,
                     isDense: true,
+                    style: text.bodyMedium,
+                    decoration: const InputDecoration(labelText: 'Runs on', contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
                     onChanged: enabled ? onPin : null,
                     items: [
                       const DropdownMenuItem(value: null, child: Text('Any phone (fastest free)')),
                       for (final p in phones) DropdownMenuItem(value: p, child: Text(p)),
                     ],
                   ),
-                ]),
+                ],
               ]),
-      ),
+            ),
+          ),
+        ),
+      ]),
     );
   }
 }
@@ -309,32 +328,27 @@ class _SentenceCard extends StatelessWidget {
                     : s.stages.containsKey(1)
                         ? 'Translating…'
                         : 'Recognising…';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
+    return Semantics(
+      liveRegion: true,
+      child: AppCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Text('Sentence ${s.number + 1}', style: theme.textTheme.labelLarge),
             if (s.synthetic) ...[
               const SizedBox(width: 8),
-              const Chip(label: Text('synthetic test voice'), visualDensity: VisualDensity.compact),
+              const StatusPill('Test voice', tone: Tone.info),
             ],
             const Spacer(),
-            Text(status, style: theme.textTheme.bodySmall),
+            Flexible(child: Text(status, style: theme.textTheme.bodySmall, textAlign: TextAlign.end)),
           ]),
           if (s.heard.isNotEmpty) Text(s.heard, style: theme.textTheme.titleMedium),
           if (s.translated.isNotEmpty)
             Text(s.translated, style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 6, runSpacing: 4, children: [
+          const SizedBox(height: 10),
+          Wrap(spacing: 6, runSpacing: 6, children: [
             for (var i = 0; i < 4; i++)
               if (s.stages[i] case (final phone, final ms))
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: Icon(icons[i], size: 16, color: phoneColor(phone)),
-                  label: Text('$phone · ${i == 0 ? '${(ms / 1000).toStringAsFixed(1)} s audio' : '$ms ms'}',
-                      style: const TextStyle(fontSize: 11)),
-                ),
+                StatusPill('$phone · ${i == 0 ? '${(ms / 1000).toStringAsFixed(1)} s audio' : '$ms ms'}', icon: icons[i]),
           ]),
         ]),
       ),

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
+import '../ui/components.dart';
 import '../widgets/common.dart';
 import '../widgets/task_chart.dart';
 
@@ -104,26 +105,42 @@ class _FractalScreenState extends State<FractalScreen> {
       counts[t.phone] = (counts[t.phone] ?? 0) + 1;
     }
     final running = _jobId != null && _ms == null && _error == null;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title == null ? 'Mesh fractal' : 'Plugin: ${widget.title}'),
-        bottom: widget.simulated ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner()) : null,
+    final text = Theme.of(context).textTheme;
+    final status = _error != null
+        ? 'Failed'
+        : _ms != null
+            ? 'Done: ${plural(_tiles.length, 'tile')} in ${(_ms! / 1000).toStringAsFixed(1)} s'
+            : running
+                ? 'Rendering… ${_tiles.length} of $_total tiles'
+                : 'Ready to render';
+    return PageScaffold(
+      title: widget.title == null ? 'Mesh fractal' : widget.title!,
+      simulated: widget.simulated,
+      bottomBar: FilledButton.icon(
+        onPressed: running ? null : _run,
+        icon: running
+            ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.auto_awesome_rounded),
+        label: Text(running ? 'Rendering…' : 'Render across the mesh'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(widget.title == null
-              ? 'A Mandelbrot image is cut into tiles. Each phone renders the tiles the scheduler gives it; '
-                  'the outline colour shows who drew each tile.'
-              : 'Rendered by the "${widget.title}" plugin, in a sandbox on each phone. Only phones that installed it get '
-                  'tiles; the outline colour shows who drew each one.'),
-          const SizedBox(height: 12),
-          AspectRatio(
+      children: [
+        Text(
+          widget.title == null
+              ? 'Tap any tile to see which phone drew it, and why.'
+              : 'Drawn by the "${widget.title}" plugin on the phones that installed it. Tap a tile for details.',
+          style: text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 14),
+        Semantics(
+          label: 'Fractal image, ${_tiles.length} of ${_total == 0 ? _grid * _grid : _total} tiles drawn. '
+              'Tap a tile to hear which phone drew it and why.',
+          child: AspectRatio(
             aspectRatio: 1,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(18),
               child: ColoredBox(
-                color: Colors.black,
+                // The image canvas stays dark in both themes: the fractal is drawn on black.
+                color: const Color(0xFF0B0D0F),
                 // Feature #8: tap a tile to see why its phone drew it.
                 child: LayoutBuilder(builder: (context, box) => GestureDetector(
                       onTapUp: (d) {
@@ -135,68 +152,72 @@ class _FractalScreenState extends State<FractalScreen> {
                           }
                         }
                       },
-                      child: CustomPaint(
-                        size: Size.square(box.maxWidth),
-                        painter: _FractalPainter(_tiles, _size.toDouble(), _showOwners),
-                      ),
+                      child: Stack(children: [
+                        CustomPaint(
+                          size: Size.square(box.maxWidth),
+                          painter: _FractalPainter(_tiles, _size.toDouble(), _showOwners),
+                        ),
+                        if (_tiles.isEmpty)
+                          Center(
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.grid_view_rounded, size: 40, color: Color(0xFFA9AFB8)),
+                              const SizedBox(height: 8),
+                              Text('Tap Render to start', style: text.bodySmall?.copyWith(color: const Color(0xFFA9AFB8))),
+                            ]),
+                          ),
+                      ]),
                     )),
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          const SizedBox(height: 8),
-          Text(_error != null
-              ? 'Failed: $_error'
-              : _ms != null
-                  ? 'Done: ${_tiles.length} tiles in ${(_ms! / 1000).toStringAsFixed(1)} s'
-                  : running
-                      ? 'Rendering… ${_tiles.length}/$_total tiles'
-                      : 'Ready'),
-          if (_total > 0) ...[
-            const SizedBox(height: 6),
-            PhoneShareBar(counts: counts, total: _total),
-          ],
-          const SizedBox(height: 8),
-          JobTaskChart(log: widget.engine.tasks, kinds: {widget.kind}, label: (s) => 'Tile ${s.task}'),
-          const SizedBox(height: 8),
-          Row(children: [
-            const Text('Grid'),
-            Expanded(
-              child: Slider(
-                value: _grid.toDouble(),
-                min: 4,
-                max: 12,
-                divisions: 4,
-                label: '$_grid×$_grid',
-                onChanged: running ? null : (v) => setState(() => _grid = v.round()),
-              ),
-            ),
-            Text('$_grid×$_grid'),
-          ]),
-          Row(children: [
-            const Text('Detail'),
-            const SizedBox(width: 12),
-            Expanded(
-              child: SegmentedButton<String>(
-                segments: [for (final d in _details.keys) ButtonSegment(value: d, label: Text(d))],
-                selected: {_detail},
-                onSelectionChanged: running ? null : (s) => setState(() => _detail = s.first),
-              ),
-            ),
-          ]),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Show which phone drew each tile'),
-            value: _showOwners,
-            onChanged: (v) => setState(() => _showOwners = v),
-          ),
-          FilledButton.icon(
-            onPressed: running ? null : _run,
-            icon: const Icon(Icons.auto_awesome),
-            label: const Text('Render across the mesh'),
-          ),
+        ),
+        const SizedBox(height: 14),
+        Semantics(liveRegion: true, child: Text(status, style: text.titleSmall)),
+        if (_error != null) ...[
+          const SizedBox(height: 10),
+          Notice(tone: Tone.error, title: 'The render stopped', body: _error),
         ],
-      ),
+        if (_total > 0) ...[
+          const SizedBox(height: 12),
+          PhoneShareBar(counts: counts, total: _total),
+        ],
+        const SizedBox(height: 16),
+        JobTaskChart(log: widget.engine.tasks, kinds: {widget.kind}, label: (s) => 'Tile ${s.task}'),
+        const SectionHeader('Settings', top: 20),
+        AppCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text('Grid', style: text.titleSmall)),
+              Flexible(child: Text('$_grid × $_grid tiles', style: text.bodySmall, textAlign: TextAlign.end)),
+            ]),
+            Slider(
+              value: _grid.toDouble(),
+              min: 4,
+              max: 12,
+              divisions: 4,
+              label: '$_grid × $_grid',
+              semanticFormatterCallback: (v) => '${v.round()} by ${v.round()} tiles',
+              onChanged: running ? null : (v) => setState(() => _grid = v.round()),
+            ),
+            const SizedBox(height: 4),
+            Text('Detail', style: text.titleSmall),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: [for (final d in _details.keys) ButtonSegment(value: d, label: Text(d))],
+              selected: {_detail},
+              showSelectedIcon: false,
+              onSelectionChanged: running ? null : (v) => setState(() => _detail = v.first),
+            ),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text("Outline each tile in its phone's colour"),
+              value: _showOwners,
+              onChanged: (v) => setState(() => _showOwners = v),
+            ),
+          ]),
+        ),
+      ],
     );
   }
 }

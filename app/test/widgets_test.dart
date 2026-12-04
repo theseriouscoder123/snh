@@ -10,7 +10,7 @@ void main() {
       ),
     ));
     final sizes = [for (final b in find.byType(ColoredBox).evaluate()) tester.getSize(find.byWidget(b.widget))];
-    final segs = sizes.where((s) => s.height == 14).toList();
+    final segs = sizes.where((s) => s.height == 12).toList();
     expect(segs.length, 2);
     expect(segs[0].width, closeTo(3 * segs[1].width, 1));
   });

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../engine/jobs.dart';
 import '../engine/models.dart';
+import '../ui/components.dart';
 
 /// Live picture of the mesh: the coordinator in the middle, every other phone around it. Dots travel along a link
 /// while that phone has tasks in flight; colour shows health (green alive, amber suspect, red dead).
@@ -36,26 +37,30 @@ class _MeshViewState extends State<MeshView> with SingleTickerProviderStateMixin
         animation: _anim,
         builder: (_, _) => CustomPaint(
           size: Size.infinite,
-          painter: _MeshPainter(widget.workers, _anim.value, theme.colorScheme, theme.textTheme.bodySmall!),
+          painter: _MeshPainter(widget.workers, _anim.value, theme.colorScheme, theme.textTheme.labelMedium!,
+              ok: toneAccent(context, Tone.success), warn: toneAccent(context, Tone.warning)),
         ),
       ),
     );
   }
 }
 
-Color statusColor(WorkerStatus s, ColorScheme scheme) => switch (s) {
-      WorkerStatus.alive => Colors.green,
-      WorkerStatus.suspect => Colors.orange,
-      WorkerStatus.dead => scheme.error,
-    };
-
 class _MeshPainter extends CustomPainter {
-  _MeshPainter(this.workers, this.t, this.scheme, this.label);
+  _MeshPainter(this.workers, this.t, this.scheme, this.label, {required this.ok, required this.warn});
 
   final List<WorkerInfo> workers;
   final double t;
   final ColorScheme scheme;
   final TextStyle label;
+  final Color ok;
+  final Color warn;
+
+  /// Ring colour = health: alive, paused or not responding (warning), offline (error).
+  Color _ring(WorkerInfo w) => switch (w.status) {
+        WorkerStatus.dead => scheme.error,
+        WorkerStatus.suspect => warn,
+        WorkerStatus.alive => w.paused != null ? warn : ok,
+      };
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -95,7 +100,8 @@ class _MeshPainter extends CustomPainter {
     }
 
     for (var i = 0; i < others.length; i++) {
-      _node(canvas, positions[i], others[i], 18);
+      // Phones in the top half get their label above, so it never lands on the hub.
+      _node(canvas, positions[i], others[i], 18, labelAbove: positions[i].dy < center.dy - 1);
     }
     if (hub != null) {
       _node(canvas, center, hub, 24);
@@ -104,7 +110,7 @@ class _MeshPainter extends CustomPainter {
     }
   }
 
-  void _node(Canvas canvas, Offset c, WorkerInfo w, double r) {
+  void _node(Canvas canvas, Offset c, WorkerInfo w, double r, {bool labelAbove = false}) {
     canvas.drawCircle(c, r, Paint()..color = phoneColor(w.name));
     canvas.drawCircle(
         c,
@@ -112,16 +118,17 @@ class _MeshPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 4
-          ..color = statusColor(w.status, scheme));
+          ..color = _ring(w));
     if (w.status == WorkerStatus.dead) {
       final x = Paint()
         ..strokeWidth = 3
-        ..color = Colors.white;
+        ..color = const Color(0xFF111316);
       canvas.drawLine(c + Offset(-r / 2, -r / 2), c + Offset(r / 2, r / 2), x);
       canvas.drawLine(c + Offset(r / 2, -r / 2), c + Offset(-r / 2, r / 2), x);
     }
-    _text(canvas, '${w.completed}', c, const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12));
-    _text(canvas, w.isLocal ? 'this phone' : w.name, c + Offset(0, r + 10), label);
+    // Dark ink on the phone colour: every palette colour gives it at least 4.5:1 (white didn't on the lighter ones).
+    _text(canvas, '${w.completed}', c, const TextStyle(color: Color(0xFF111316), fontWeight: FontWeight.w800, fontSize: 12, fontFamily: 'RobotoMono'));
+    _text(canvas, w.isLocal ? 'this phone' : w.name, c + Offset(0, labelAbove ? -(r + 12) : r + 12), label);
   }
 
   void _text(Canvas canvas, String s, Offset at, TextStyle style) {

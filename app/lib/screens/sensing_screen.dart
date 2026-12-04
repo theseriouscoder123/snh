@@ -6,7 +6,8 @@ import 'package:flutter/material.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
-import '../widgets/common.dart';
+import '../ui/components.dart';
+import '../ui/illustrations.dart';
 
 /// Feature #6: the phones' sensors and cameras as one instrument. A room snapshot (every phone's noise, light, motion,
 /// battery at the same moment), a remote camera, and a synced capture (every camera at the same moment).
@@ -58,21 +59,12 @@ class _SensingScreenState extends State<SensingScreen> {
         final cameras = [for (final w in alive) if (w.kinds.contains('camera')) w.name];
         final camera = cameras.contains(_camera) ? _camera : cameras.firstOrNull;
         final theme = Theme.of(context);
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Sensing mesh'),
-            bottom: widget.simulated
-                ? const PreferredSize(preferredSize: Size.fromHeight(30), child: SimulatedBanner())
-                : null,
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
+        return PageScaffold(
+          title: 'Sensing',
+          simulated: widget.simulated,
             children: [
-              Text('Room snapshot', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 4),
-              const Text('Every phone measures its own spot at the same moment: noise, light, motion and battery. '
-                  'Spread the phones around a room to see which corner is loud, dark or shaking.'),
-              const SizedBox(height: 8),
+              const FeatureHeader(Art.sensing, 'Read sound, light and motion from every phone at the same moment.'),
+              const SectionHeader('Room snapshot', top: 12),
               FilledButton.icon(
                 onPressed: idle && alive.isNotEmpty ? () => widget.engine.roomSnapshot() : null,
                 icon: state.busy == 'Room snapshot'
@@ -81,26 +73,43 @@ class _SensingScreenState extends State<SensingScreen> {
                 label: Text('Take a room snapshot (${alive.length} phones, 2 s)'),
               ),
               if (_snapshot case final s?) ...[
-                const SizedBox(height: 8),
-                for (final line in s.summary) Text('• $line'),
-                const SizedBox(height: 4),
-                for (final r in s.readings) _ReadingCard(r),
+                const SizedBox(height: 16),
+                Semantics(
+                  liveRegion: true,
+                  child: AppCard(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Summary', style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 6),
+                      for (final line in s.summary)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Icon(Icons.arrow_right_rounded, size: 20, color: theme.colorScheme.primary),
+                            Expanded(child: Text(line, style: theme.textTheme.bodyMedium)),
+                          ]),
+                        ),
+                    ]),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final r in s.readings) ...[_ReadingCard(r), const SizedBox(height: 8)],
               ],
-              const Divider(height: 32),
-              Text('Cameras', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 4),
-              Text(cameras.isEmpty
-                  ? 'No phone offers its camera yet (it needs camera permission and the app open).'
-                  : 'Take a photo with another phone\'s camera, or with every camera at the same moment.'),
-              const SizedBox(height: 8),
+              SectionHeader('Cameras',
+                  subtitle: cameras.isEmpty
+                      ? 'No phone offers its camera yet (it needs camera permission and the app open).'
+                      : 'Take a photo with another phone\'s camera, or with every camera at the same moment.'),
               if (cameras.isNotEmpty)
                 Row(children: [
-                  DropdownButton<String>(
-                    value: camera,
-                    onChanged: idle ? (p) => setState(() => _camera = p) : null,
-                    items: [for (final p in cameras) DropdownMenuItem(value: p, child: Text(p))],
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: camera,
+                      style: theme.textTheme.bodyMedium,
+                      decoration: const InputDecoration(labelText: 'Camera'),
+                      onChanged: idle ? (p) => setState(() => _camera = p) : null,
+                      items: [for (final p in cameras) DropdownMenuItem(value: p, child: Text(p))],
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: idle && camera != null
@@ -111,19 +120,20 @@ class _SensingScreenState extends State<SensingScreen> {
                     ),
                   ),
                 ]),
-              if (cameras.length >= 2)
+              if (cameras.length >= 2) ...[
+                const SizedBox(height: 10),
                 FilledButton.icon(
                   onPressed: idle ? () => widget.engine.capturePhotos(leadMs: _syncLeadMs) : null,
                   icon: const Icon(Icons.burst_mode),
-                  label: Text('Capture on all ${cameras.length} at the same moment'),
+                  label: Text('Capture on all ${cameras.length} at once'),
                 ),
+              ],
               if (state.busy == 'Remote camera' || state.busy == 'Synced capture')
                 const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
               if (_photos case final p?) ...[
                 const SizedBox(height: 8),
                 if (p.mode == 'synced')
-                  Text('Each phone waited 3 s minus half its round trip, so the shots line up. "Late" = its camera took '
-                      'longer to open than that.', style: theme.textTheme.bodySmall),
+                  Text('Shots are lined up using each phone\'s round-trip time.', style: theme.textTheme.bodySmall),
                 const SizedBox(height: 4),
                 GridView.count(
                   crossAxisCount: p.photos.length == 1 ? 1 : 2,
@@ -135,12 +145,14 @@ class _SensingScreenState extends State<SensingScreen> {
                   children: [for (final shot in p.photos) _PhotoTile(shot)],
                 ),
               ],
-              const SizedBox(height: 16),
-              Text('Privacy: a phone shows a notice in its timeline every time the mesh uses its microphone or camera. '
-                  'The noise reading keeps only the sound level; no audio leaves the phone.',
-                  style: theme.textTheme.bodySmall),
+              const SizedBox(height: 20),
+              const Notice(
+                tone: Tone.info,
+                icon: Icons.privacy_tip_outlined,
+                title: 'Privacy',
+                body: 'Phones always show when their mic or camera is in use. No audio is recorded or sent.',
+              ),
             ],
-          ),
         );
       },
     );
@@ -154,21 +166,17 @@ class _ReadingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget metric(IconData icon, String text) => Chip(
-          visualDensity: VisualDensity.compact,
-          avatar: Icon(icon, size: 16),
-          label: Text(text, style: const TextStyle(fontSize: 12)),
-        );
+    Widget metric(IconData icon, String text) => StatusPill(text, icon: icon);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            CircleAvatar(radius: 6, backgroundColor: phoneColor(r.phone)),
-            const SizedBox(width: 6),
-            Text(r.phone, style: Theme.of(context).textTheme.labelLarge),
+            Container(width: 12, height: 12, decoration: BoxDecoration(color: phoneColor(r.phone), borderRadius: BorderRadius.circular(4))),
+            const SizedBox(width: 8),
+            Text(r.phone, style: Theme.of(context).textTheme.titleSmall),
           ]),
-          const SizedBox(height: 4),
+          const SizedBox(height: 10),
           if (r.missing)
             Text('No answer (left the mesh)', style: TextStyle(color: scheme.error))
           else if (r.error != null)
@@ -211,11 +219,11 @@ class _PhotoTile extends StatelessWidget {
           padding: const EdgeInsets.all(6),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              CircleAvatar(radius: 5, backgroundColor: phoneColor(shot.phone)),
-              const SizedBox(width: 4),
+              Container(width: 10, height: 10, decoration: BoxDecoration(color: phoneColor(shot.phone), borderRadius: BorderRadius.circular(3))),
+              const SizedBox(width: 6),
               Expanded(child: Text(shot.phone, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
             ]),
-            Text(caption, style: const TextStyle(fontSize: 11)),
+            Text(caption, style: Theme.of(context).textTheme.bodySmall),
           ]),
         ),
       ]),
