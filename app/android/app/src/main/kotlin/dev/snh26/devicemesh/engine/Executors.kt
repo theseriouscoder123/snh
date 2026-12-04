@@ -121,6 +121,9 @@ class Executors(private val ctx: Context, rounds: Int) {
         PhotoAnalysis.encode(result)
     }
 
+    /** A photo ready for the radio: JPEG bytes, faces blurred in it, which detector looked ("mlkit", "android", "off"). */
+    class Prepared(val jpeg: ByteArray, val faces: Int, val detector: String)
+
     companion object {
         fun hasInternet(ctx: Context): Boolean {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -131,9 +134,10 @@ class Executors(private val ctx: Context, rounds: Int) {
 
         /**
          * Prepares a photo for the mesh: downscale so the longest side is ≤ [maxSide] and re-encode as JPEG. Keeps radio
-         * transfers small (~100–200 KB instead of several MB) without hurting ML Kit labels.
+         * transfers small (~100–200 KB instead of several MB) without hurting ML Kit labels. With [blurFaces], faces are
+         * pixelated first (feature #4) and the count is returned; the photo is only ever sent in that blurred form.
          */
-        fun prepareJpeg(path: String, maxSide: Int = 1280): ByteArray {
+        fun prepareJpeg(path: String, maxSide: Int = 1280, blurFaces: Boolean = false): Prepared {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             var sample = 1
@@ -142,10 +146,12 @@ class Executors(private val ctx: Context, rounds: Int) {
                 ?: error("cannot decode ${File(path).name}")
             val scale = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
             val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
-            return ByteArrayOutputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val blurred = if (blurFaces) FaceBlur.blur(scaled) else FaceBlur.Result(scaled, 0, "off")
+            val jpeg = ByteArrayOutputStream().use { out ->
+                blurred.bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
                 out.toByteArray()
             }
+            return Prepared(jpeg, blurred.faces, blurred.detector)
         }
     }
 }

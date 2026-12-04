@@ -29,6 +29,7 @@ import dev.snh26.mesh.job.GatewayRequest
 import dev.snh26.mesh.job.Mandelbrot
 import dev.snh26.mesh.job.MeshJob
 import dev.snh26.mesh.job.PhotoAnalysis
+import dev.snh26.mesh.job.Triage
 import dev.snh26.mesh.job.SlowedExecutor
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
@@ -634,7 +635,6 @@ object MeshEngine {
         runUseCase("Internet gateway", Gateway.job("gateway-${clock()}", parsed), emptyMap()) { _, _ -> }
     }
 
-    /** Use case E: photos picked/taken in Flutter are passed as file paths; downscaled here before going on the radio. */
     // ---------------- Use case: live interpreter (feature #2) ----------------
 
     private var live: LiveInterpreter? = null
@@ -780,17 +780,53 @@ object MeshEngine {
             "ms" to (clock() - t0), "photos" to photos))
     }
 
-    fun photoJob(paths: List<String>) {
+    /** Plain words for a failed photo preparation (details go to the log). */
+    private fun prepareError(e: Exception, blurFaces: Boolean): String =
+        if (blurFaces) "Couldn't check the photos for faces, so nothing was sent." else "Can't read one of the photos."
+
+    /** Faces blurred in each photo of the current photo job (job id, per photo), for its triage tags. */
+    @Volatile private var photoFaces: Pair<String, List<Int>>? = null
+
+    /**
+     * Use case E + feature #4: photos picked/taken in Flutter arrive as file paths. Each is downscaled and, with
+     * [blurFaces], its faces are pixelated HERE before anything goes on the radio. The blurred copies are written to the
+     * cache and reported back ("prepared"), so the screen shows exactly what left this phone.
+     */
+    fun photoJob(paths: List<String>, blurFaces: Boolean) {
         if (busy != null || coordinator == null) return
         scope.launch {
-            val jpegs = try {
-                withContext(Dispatchers.IO) { paths.map { Executors.prepareJpeg(it) } }
+            val t0 = clock()
+            val prepared = try {
+                withContext(Dispatchers.IO) { paths.map { Executors.prepareJpeg(it, blurFaces = blurFaces) } }
             } catch (e: Exception) {
-                emit(mapOf("type" to "error", "jobId" to "photos", "message" to (e.message ?: "cannot read photo")))
+                // Fail closed: if face detection breaks, nothing is sent.
+                log("MESH photo_prepare_failed blur=$blurFaces error=${e.javaClass.simpleName}:${e.message}")
+                emit(mapOf("type" to "error", "jobId" to "photos", "message" to prepareError(e, blurFaces)))
                 return@launch
             }
+            val jpegs = prepared.map { it.jpeg }
+            val faces = prepared.map { it.faces }
+            if (blurFaces) {
+                val detectors = prepared.map { it.detector }.distinct().joinToString("+")
+                bench("photo_blur_ms", clock() - t0, "photos=${paths.size} faces=${faces.sum()} detector=$detectors")
+            }
             bench("photo_upload_kb", jpegs.sumOf { it.size }.toLong() / 1024, "photos=${jpegs.size}")
-            runUseCase("Photo analysis", PhotoAnalysis.job("photos-${clock()}", jpegs), emptyMap()) { _, _ -> }
+            val dir = java.io.File(app.cacheDir, "sent").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+            val stamp = clock()
+            val sent = withContext(Dispatchers.IO) {
+                jpegs.mapIndexed { i, b -> java.io.File(dir, "photo-$stamp-$i.jpg").apply { writeBytes(b) }.path }
+            }
+            emit(mapOf("type" to "prepared", "jobId" to "photos", "blurred" to blurFaces,
+                "photos" to sent.indices.map { i -> mapOf("path" to sent[i], "faces" to faces[i]) }))
+            val id = "photos-$stamp"
+            photoFaces = id to faces
+            runUseCase("Photo triage", PhotoAnalysis.job(id, jpegs), emptyMap()) { results, _ ->
+                // Feature #4: the triage report, built from every photo's result once all are in.
+                val rows = results.mapIndexed { i, b -> Triple(i + 1, PhotoAnalysis.decode(b), faces.getOrElse(i) { 0 }) }
+                val tags = rows.map { Triage.tag(it.second, it.third).priority }
+                log("MESH triage photos=${rows.size} urgent=${tags.count { it == Triage.Priority.URGENT }} high=${tags.count { it == Triage.Priority.HIGH }} faces=${faces.sum()}")
+                emit(mapOf("type" to "triage", "jobId" to id, "report" to Triage.report(rows)))
+            }
         }
     }
 
@@ -831,10 +867,18 @@ object MeshEngine {
             kind == TaskKinds.MANDELBROT || kind.startsWith(PLUGIN_PREFIX) -> fractalTiles.getOrNull(item)?.let { t ->
                 mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to output)
             } ?: emptyMap()
-            kind == TaskKinds.FETCH || kind == TaskKinds.LABEL -> mapOf("result" to output.decodeToString())
+            kind == TaskKinds.LABEL -> mapOf("result" to output.decodeToString()) + triageMap(jobId, item, output)
+            kind == TaskKinds.FETCH -> mapOf("result" to output.decodeToString())
             else -> emptyMap()
         }
         emit(base + extra)
+    }
+
+    /** Feature #4: this photo's triage priority and reasons (rules in mesh-core Triage). */
+    private fun triageMap(jobId: String, item: Int, output: ByteArray): Map<String, Any?> {
+        val faces = photoFaces?.takeIf { it.first == jobId }?.second?.getOrNull(item) ?: 0
+        val t = runCatching { Triage.tag(PhotoAnalysis.decode(output), faces) }.getOrNull() ?: return emptyMap()
+        return mapOf("priority" to t.priority.name, "reasons" to t.reasons)
     }
 
     /** UI state as JSON (org.json keeps the platform channel simple: Dart just jsonDecodes a string). */
@@ -934,7 +978,7 @@ object MeshEngine {
         TaskKinds.MANDELBROT -> "fractal"
         in plugins.kinds() -> "plugin \"${pluginName(kind)}\""
         TaskKinds.FETCH -> "shared internet"
-        TaskKinds.LABEL -> "photo analysis"
+        TaskKinds.LABEL -> "photo triage"
         TaskKinds.HASH -> "hash job"
         Sensing.SENSE -> "room snapshot (mic level, light, motion)"
         Sensing.CAMERA -> "camera photo"

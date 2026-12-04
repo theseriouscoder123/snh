@@ -20,6 +20,7 @@ Add a row **the moment** something is introduced.
 | Google Play services Nearby Connections | 19.5.1 | Phone-to-phone transport | Android SDK license (proprietary, free) | app |
 | ML Kit Image Labeling (on-device, bundled model) | 17.0.9 | Use case E: photo labels | ML Kit Terms of Service (free) | app |
 | ML Kit Text Recognition v2, Latin (on-device, bundled model) | 16.0.1 | Use case E: text in photos | ML Kit Terms of Service (free) | app |
+| ML Kit Face Detection via Google Play services (`play-services-mlkit-face-detection`; model downloaded by Play services) | 17.1.0 | Feature #4: find faces so they are pixelated on the sending phone before a photo goes on the radio. Fallback when the model isn't available: Android's built-in `android.media.FaceDetector` (part of the OS, no library) | ML Kit Terms of Service (free) | app |
 | kotlinx-coroutines-play-services | 1.11.0 | `Task.await()` for Nearby / ML Kit calls | Apache-2.0 | app |
 | image_picker (Flutter plugin) | 1.2.4 | Use case E: pick photos / take a photo | BSD-3-Clause | app |
 | Open-Meteo Forecast API (web service, no key) | v1 | Use case B: weather fetched through the gateway phone. Attribution shown in-app | CC BY 4.0 (data) | app |

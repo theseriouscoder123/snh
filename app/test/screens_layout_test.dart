@@ -156,6 +156,45 @@ void main() {
         }
       });
 
+      testWidgets('photo triage results lay out ($tag)', (tester) async {
+        await pump(tester, PhotoScreen(engine: MeshEngine(), initialPhotos: const ['/none/a.jpg', '/none/b.jpg', '/none/c.jpg']),
+            dark: dark, text: scale);
+        await tester.pump();
+        expect(jobsSink, isNotNull, reason: 'the screen listens to job events');
+        await tester.tap(find.text('Triage 3 photos'));
+        await tester.pump();
+        expect(find.text('Blurring faces…'), findsOneWidget);
+        jobsSink!.success({
+          'type': 'prepared', 'jobId': 'photos', 'blurred': true,
+          'photos': [for (final (i, f) in [(0, 2), (1, 0), (2, 0)]) {'path': '/none/sent-$i.jpg', 'faces': f}],
+        });
+        jobsSink!.success({'type': 'start', 'jobId': 'p1', 'kind': 'label', 'total': 3});
+        const results = [
+          ('Galaxy M04 with a long name', '{"labels":[{"text":"Smoke","confidence":0.91},{"text":"Building","confidence":0.7}],"text":"","ms":420}', 'URGENT', ['Smoke', '2 people visible']),
+          ('A31', '{"labels":[{"text":"Road","confidence":0.88}],"text":"ROAD CLOSED due to flooding near the river bridge","ms":310}', 'HIGH', ['"ROAD CLOSED" sign', '"FLOOD" sign']),
+          ('Pixel', '{"labels":[{"text":"Sky","confidence":0.8}],"text":"","ms":120}', 'NORMAL', <String>[]),
+        ];
+        for (final (i, (phone, json, priority, reasons)) in results.indexed) {
+          jobsSink!.success({'type': 'task', 'jobId': 'p1', 'taskId': i, 'phone': phone, 'result': json,
+            'priority': priority, 'reasons': reasons, 'stage': 0, 'kind': 'label', 'computeMs': 100, 'endMs': 500 + i});
+        }
+        jobsSink!.success({'type': 'triage', 'jobId': 'p1', 'report': 'Photo triage: 3 photos'});
+        jobsSink!.success({'type': 'done', 'jobId': 'p1', 'kind': 'label', 'ms': 1900, 'byPhone': {'A31': 1}});
+        // Platform-channel events are delivered on the real event loop, outside the test's fake clock.
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+        final list = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(find.text('2 photos need attention'), 200, scrollable: list);
+        // Worst first: the urgent photo's reasons, then the high one, then the plain photo.
+        await tester.scrollUntilVisible(find.text('Smoke · 2 people visible'), 200, scrollable: list);
+        await tester.scrollUntilVisible(find.textContaining('Photo 3 · Pixel'), 200, scrollable: list);
+        final urgent = find.text('Smoke · 2 people visible');
+        if (urgent.evaluate().isNotEmpty) { // at 2x text it has scrolled out of the built range
+          expect(tester.getTopLeft(urgent).dy < tester.getTopLeft(find.textContaining('Photo 3 · Pixel')).dy, isTrue);
+        }
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('welcome lays out ($tag)', (tester) async {
         await pump(tester, OnboardingScreen(engine: MeshEngine(), prefs: AppPrefs()), dark: dark, text: scale);
         await tester.pump(const Duration(milliseconds: 100));

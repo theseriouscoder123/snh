@@ -122,7 +122,14 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "gatewayJob" -> { MeshEngine.gatewayJob(call.argument("requests")!!); result.success(null) }
-                "photoJob" -> { MeshEngine.photoJob(call.argument("paths")!!); result.success(null) }
+                "shareText" -> {
+                    // Feature #4: the triage report goes out through any app the user picks (SMS, a messenger) once
+                    // there is signal. Android's share sheet: no extra library, nothing sent without the user's tap.
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, call.argument<String>("text")!!)
+                    startActivity(Intent.createChooser(send, call.argument<String>("title") ?: "Send"))
+                    result.success(null)
+                }
+                "photoJob" -> { MeshEngine.photoJob(call.argument("paths")!!, call.argument<Boolean>("blurFaces") ?: true); result.success(null) }
                 "startInterpreter" -> {
                     MeshEngine.startInterpreter(call.argument("direction")!!, call.argument<List<String?>>("pins")!!)
                     result.success(null)

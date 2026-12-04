@@ -128,4 +128,26 @@ void main() {
     expect(photos.photos.last.error, 'camera busy');
     expect(photos.photos.last.path, isNull);
   });
+
+  test('parses photo triage events (feature #4)', () {
+    final prepared = JobEvent.fromMap({
+      'type': 'prepared', 'jobId': 'photos', 'blurred': true,
+      'photos': [{'path': '/cache/sent/a.jpg', 'faces': 2}, {'path': '/cache/sent/b.jpg', 'faces': 0}],
+    }) as PhotosPrepared;
+    expect(prepared.blurred, isTrue);
+    expect(prepared.photos.first, ('/cache/sent/a.jpg', 2));
+
+    final task = JobEvent.fromMap({
+      'type': 'task', 'jobId': 'p1', 'taskId': 0, 'phone': 'A31', 'result': '{"labels":[],"text":"SOS","ms":90}',
+      'priority': 'URGENT', 'reasons': ['"SOS" written'],
+    }) as TaskDone;
+    expect(task.triage!.priority, TriagePriority.urgent);
+    expect(task.triage!.reasons, ['"SOS" written']);
+
+    final plain = JobEvent.fromMap({'type': 'task', 'jobId': 'f', 'taskId': 0, 'phone': 'A'}) as TaskDone;
+    expect(plain.triage, isNull);
+
+    final report = JobEvent.fromMap({'type': 'triage', 'jobId': 'p1', 'report': 'Photo triage: 1 photo'}) as TriageReport;
+    expect(report.report, 'Photo triage: 1 photo');
+  });
 }

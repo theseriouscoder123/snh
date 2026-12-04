@@ -4,6 +4,37 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-020 — Photo triage: blur faces on the sending phone, explainable rules, report via the share sheet
+**Date:** 4 Dec 2026 (plan v2 #4)
+**Decision:**
+- *Privacy first:* with "Blur faces" on (default), the phone that took or picked the photos finds faces and
+  pixelates each one, box grown by 25 %, about 6 blocks across, before anything goes on the radio (`FaceBlur.kt`).
+  Fail closed: if detection fails, nothing is sent. The screen shows the blurred copy that actually left the phone.
+- *Detectors:* ML Kit face detection through Google Play services (accurate mode, minimum face 5 %), with Android's
+  built-in `android.media.FaceDetector` as the fallback when Play services hasn't got the model (finds only roughly
+  frontal faces). The BENCH line says which one ran (`detector=mlkit|android`).
+  - Not the bundled `com.google.mlkit:face-detection:16.1.7`: tried first, and its native code aborted the whole app
+    when ML Kit Translation initialised in the same process ("Check failed: previous_init_google_state ==
+    BEFORE_INIT_GOOGLE", emulator, 4 Dec).
+  - Not Play services alone: on the test emulator (no Google account) Play services skipped the optional face module
+    ("Ignoring optional dynamite feature vision.face"), so blurring must not depend on that download. The manifest
+    still asks for it at install time.
+- *Triage:* fixed rules in mesh-core (`Triage.kt`, JVM-tested) on top of the existing labels + text: distress words
+  (HELP, SOS, TRAPPED, ...) or a hazard with people → urgent; a hazard label (fire, smoke, flood, rubble, ...) or a
+  warning sign (DANGER, ROAD CLOSED, ...) → high; else nothing found. Words match whole words only.
+- *Report out:* a plain-text summary (photo numbers + reasons, no images, faces or location) sent through Android's
+  share sheet (SMS / any messenger) when the user taps "Send report".
+**Why:** rules explain every decision in one line and run anywhere in microseconds, with no extra model to justify.
+Blurring at the source means no other phone ever holds an identifiable face. The share sheet needs no extra library
+and nothing leaves the phone without a tap.
+**Gave up:** a trained disaster classifier (ML Kit's general labels miss hazards it has no label for; the reason
+always says what matched). Auto-relaying the report through the phone with internet: there is no real recipient
+service to post to, so the user picks the app. Pixelation is not cryptographic anonymisation.
+**Measured:** `photo_blur_ms` BENCH line per batch. Emulator (env=sim, 3 synthetic sign/landscape images, no faces):
+fallback detector ran, 3 photos prepared in 4644 ms, 1 urgent + 1 high found. Blurring a real face is still to be checked on a phone.
+
+---
+
 ## D-019 — UI/UX revamp: graphite + signal orange, onboarding + four tabs, accessibility built in
 **Date:** 4 Dec 2026 (participant's choices: colours, dark-first theme, fonts, structure)
 **Decision:** Replace the development-style screens with a production design system (`app/lib/ui/`).

@@ -11,6 +11,9 @@ nearby = "19.5.1"
 mlkitLabeling = "17.0.9"
 mlkitText = "16.0.1"
 mlkitTranslate = "17.0.3"
+# Face detection via Google Play services (model runs in Play services), NOT the bundled com.google.mlkit:face-detection:
+# the bundled 16.1.7 native code aborts the app when ML Kit Translation initialises in the same process (D-020).
+mlkitFace = "17.1.0"
 vosk = "0.3.75"
 # vosk-android 0.3.75 is built against JNA 5.18.1 (its POM); newer 5.19.1 exists but stay on the tested pairing.
 jna = "5.18.1"
@@ -34,6 +37,7 @@ androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx"
 play-services-nearby = { module = "com.google.android.gms:play-services-nearby", version.ref = "nearby" }
 mlkit-image-labeling = { module = "com.google.mlkit:image-labeling", version.ref = "mlkitLabeling" }
 mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitText" }
+mlkit-face-detection = { module = "com.google.android.gms:play-services-mlkit-face-detection", version.ref = "mlkitFace" }
 mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
 vosk-android = { module = "com.alphacephei:vosk-android", version.ref = "vosk" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }

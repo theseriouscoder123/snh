@@ -51,6 +51,8 @@ dependencies {
     // Use case E: on-device ML (bundled models, no download, works offline)
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.text.recognition)
+    // Feature #4: faces are found and blurred on the sending phone before a photo goes on the radio.
+    implementation(libs.mlkit.face.detection)
     // Feature #2, live interpreter: on-device translation + offline speech recognition (models in assets/vosk-*).
     implementation(libs.mlkit.translate)
     implementation(libs.vosk.android)

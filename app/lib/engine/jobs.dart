@@ -27,6 +27,7 @@ sealed class JobEvent {
           pixels: m['pixels'] as Uint8List?,
           result: m['result'] as String?,
           span: TaskSpan.fromMap(m, m['phone'] as String, m['taskId'] as int),
+          triage: PhotoTriage.fromMap(m),
         );
       case 'done':
         return JobDone(jobId, m['kind'] as String, m['ms'] as int, {
@@ -38,6 +39,12 @@ sealed class JobEvent {
         return UtteranceStage.fromMap(jobId, m);
       case 'sensing':
         return SensingResult.fromMap(jobId, m);
+      case 'prepared':
+        return PhotosPrepared(jobId, m['blurred'] as bool? ?? false, [
+          for (final p in ((m['photos'] as List?) ?? const []).cast<Map>()) (p['path'] as String, p['faces'] as int? ?? 0),
+        ]);
+      case 'triage':
+        return TriageReport(jobId, m['report'] as String? ?? '');
     }
     return null;
   }
@@ -126,8 +133,11 @@ class TaskSpan {
 
 class TaskDone extends JobEvent {
   const TaskDone(super.jobId, this.taskId, this.phone,
-      {this.x, this.y, this.w, this.h, this.pixels, this.result, this.span});
+      {this.x, this.y, this.w, this.h, this.pixels, this.result, this.span, this.triage});
   final int taskId;
+
+  /// Photo jobs only (feature #4): the triage priority the engine gave this photo.
+  final PhotoTriage? triage;
 
   /// Timing and "why this phone" (feature #8); null from engines that don't send it.
   final TaskSpan? span;
@@ -359,6 +369,37 @@ class GatewayOutcome {
   }
 }
 
+/// Feature #4: photos as they left this phone (downscaled, faces pixelated when [blurred]), with faces found in each.
+class PhotosPrepared extends JobEvent {
+  const PhotosPrepared(super.jobId, this.blurred, this.photos);
+  final bool blurred;
+  final List<(String path, int faces)> photos;
+}
+
+/// Feature #4: the plain-text triage report for the whole batch, ready to send.
+class TriageReport extends JobEvent {
+  const TriageReport(super.jobId, this.report);
+  final String report;
+}
+
+enum TriagePriority { urgent, high, normal }
+
+/// One photo's triage result. The rules live in the engine (mesh-core Triage); this only carries the answer.
+class PhotoTriage {
+  const PhotoTriage(this.priority, this.reasons);
+  final TriagePriority priority;
+  final List<String> reasons;
+
+  static PhotoTriage? fromMap(Map<Object?, Object?> m) {
+    final p = m['priority'] as String?;
+    if (p == null) return null;
+    return PhotoTriage(
+      switch (p) { 'URGENT' => TriagePriority.urgent, 'HIGH' => TriagePriority.high, _ => TriagePriority.normal },
+      [for (final r in (m['reasons'] as List? ?? const [])) r as String],
+    );
+  }
+}
+
 /// One analysed photo.
 class PhotoOutcome {
   const PhotoOutcome({required this.labels, required this.text, required this.ms, this.error});
@@ -425,6 +466,8 @@ class JobHistory extends ChangeNotifier {
       case TaskDone():
       case UtteranceStage():
       case SensingResult():
+      case PhotosPrepared():
+      case TriageReport():
         return; // too frequent / shown on their own screens
     }
     notifyListeners();
@@ -442,7 +485,7 @@ class JobHistory extends ChangeNotifier {
 String kindLabel(String kind) => switch (kind) {
       'mandelbrot' => 'Mesh fractal',
       'fetch' => 'Shared internet',
-      'label' => 'Photo analysis',
+      'label' => 'Photo triage',
       'interpreter' => 'Live interpreter',
       'hash' => 'Benchmark',
       _ when kind.startsWith('plugin.') => 'Plugin: ${kind.substring(7)}',

@@ -108,7 +108,12 @@ class MeshEngine {
       _methods.invokeMethod('gatewayJob', {'requests': requests});
 
   /// Use case E. Absolute file paths of the photos to analyse.
-  Future<void> photoJob(List<String> paths) => _methods.invokeMethod('photoJob', {'paths': paths});
+  /// Opens Android's share sheet with [text] (the user picks the app; nothing is sent without their tap).
+  Future<void> shareText(String text, {String title = 'Send'}) =>
+      _methods.invokeMethod('shareText', {'text': text, 'title': title});
+
+  Future<void> photoJob(List<String> paths, {bool blurFaces = true}) =>
+      _methods.invokeMethod('photoJob', {'paths': paths, 'blurFaces': blurFaces});
 
   /// Live interpreter. [direction] is 'HI_EN' or 'EN_HI'. Each stage can be pinned to a phone.
   /// [pins]: the phone for each of the 4 stages (listen, speech-to-text, translate, speak); null = any capable phone.
