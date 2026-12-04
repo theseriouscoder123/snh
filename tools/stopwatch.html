@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Feature #6 test aid: a big millisecond clock for the laptop screen. Every phone photographs it during "Capture on
+     all at the same moment"; the difference between the times in the photos is the real spread between the shots.
+     Limit: the screen refreshes every ~16 ms (60 Hz), so spreads below that can't be told apart. Open it offline. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>DeviceMesh stopwatch</title>
+<style>
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+         background: #000; color: #fff; font-family: ui-monospace, Consolas, monospace; }
+  #t { font-size: 22vw; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  #hint { font-size: 2vw; color: #aaa; }
+</style>
+</head>
+<body>
+<div id="t">0.000</div>
+<div id="hint">seconds since this page opened · refresh ~16 ms (60 Hz)</div>
+<script>
+  const t0 = performance.now();
+  const el = document.getElementById('t');
+  function tick() {
+    el.textContent = ((performance.now() - t0) / 1000).toFixed(3);
+    requestAnimationFrame(tick);
+  }
+  tick();
+</script>
+</body>
+</html>

@@ -74,6 +74,8 @@ object MeshEngine {
     private var simWorkers: List<Worker> = emptyList()
     /** "real" on a phone, "emulator" on an emulator, "sim" in simulator mode. Every BENCH line carries it. */
     private var env = "real"
+    /** Nearby connection type for this session (A/B test, see NearbyTransport). On every BENCH line. */
+    private var radio = "balanced"
     private var sessionStart = 0L
     private val timeline = ArrayDeque<JSONObject>()
     private var eventsSeen = 0
@@ -172,7 +174,7 @@ object MeshEngine {
     }
 
     private fun bench(metric: String, value: Long, extra: String = "") =
-        log("BENCH spike=mesh env=$env dev=$deviceName metric=$metric value=$value $extra".trim())
+        log("BENCH spike=mesh env=$env dev=$deviceName radio=$radio metric=$metric value=$value $extra".trim())
 
     private fun isEmulator() = android.os.Build.HARDWARE.let { it == "ranchu" || it == "goldfish" } ||
         android.os.Build.FINGERPRINT.contains("generic")
@@ -208,8 +210,12 @@ object MeshEngine {
      * with SlowedExecutor and the links get latency/bandwidth similar to what the spike measured. Labelled SIMULATED in
      * the UI and env=sim in every BENCH line, so its numbers can never be mistaken for real measurements.
      */
-    fun start(role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean, simulated: Boolean = false) {
+    fun start(
+        role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean, simulated: Boolean = false,
+        nonDisruptive: Boolean = false,
+    ) {
         if (this.role != null) return
+        radio = if (nonDisruptive) "non_disruptive" else "balanced"
         this.role = role
         deviceName = name
         this.rounds = rounds
@@ -230,7 +236,7 @@ object MeshEngine {
         val ex = Executors(app, rounds)
         executors = ex
         ContextCompat.startForegroundService(app, Intent(app, MeshService::class.java))
-        log("SETUP role=$role name=$name rounds=$rounds approval=${this.requireApproval} env=$env")
+        log("SETUP role=$role name=$name rounds=$rounds approval=${this.requireApproval} env=$env radio=$radio")
         note("info", if (simulated) "Simulator started: $SIM_PHONES simulated phones" else "Session started as ${role.name.lowercase()}")
         scope.launch {
             val t: Transport = if (simulated) {
@@ -239,7 +245,7 @@ object MeshEngine {
                 simNet = net
                 net.node(name)
             } else {
-                NearbyTransport(app, name, ::log).also { transport = it }
+                NearbyTransport(app, name, ::log, nonDisruptive = nonDisruptive).also { transport = it }
             }
             val n = MeshNode(
                 // Every task run here is logged (feature #9) and paced by the owner's CPU cap.
@@ -365,9 +371,15 @@ object MeshEngine {
 
     private fun Coordinator.aliveIds() = snapshot().filter { it.status == NodeStatus.ALIVE }.map { it.id }
 
+    /**
+     * Other phones only. The coordinator's own phone is in the mesh too (it computes), but the radio tests must not
+     * ping it: those pings never come back, and each one waited out its timeout (found in the 3 Dec phone session).
+     */
+    private fun Coordinator.peerIds() = snapshot().filter { it.status == NodeStatus.ALIVE && !it.isLocal }.map { it.id }
+
     /** 100 small ping-pongs per worker. Summarise p50/p95 with tools/bench_summary.py. */
     fun rttTest() = action("RTT x100") {
-        for (id in aliveIds()) {
+        for (id in peerIds()) {
             var lost = 0
             repeat(100) {
                 val rtt = ping(id)
@@ -379,7 +391,7 @@ object MeshEngine {
 
     /** Effective throughput = payload / round trip (includes latency, so it slightly underestimates). */
     fun throughputTest() = action("Throughput") {
-        for (id in aliveIds()) {
+        for (id in peerIds()) {
             for ((size, runs) in listOf(100 * 1024 to 10, 1024 * 1024 to 5)) {
                 repeat(runs) {
                     val rtt = ping(id, payloadBytes = size, timeoutMs = 30_000)
@@ -395,9 +407,9 @@ object MeshEngine {
         val end = clock() + minutes * 60_000L
         val sent = mutableMapOf<String, Int>()
         val lost = mutableMapOf<String, Int>()
-        log("MESH soak_start minutes=$minutes workers=${aliveIds().size}")
+        log("MESH soak_start minutes=$minutes workers=${peerIds().size}")
         while (clock() < end) {
-            for (w in snapshot()) {
+            for (w in snapshot().filter { !it.isLocal }) {
                 sent[w.name] = (sent[w.name] ?: 0) + 1
                 if (w.status != NodeStatus.ALIVE || ping(w.id, timeoutMs = 3_000) == null) lost[w.name] = (lost[w.name] ?: 0) + 1
             }

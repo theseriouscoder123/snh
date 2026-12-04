@@ -43,6 +43,7 @@ class MeshEngine {
     required int rounds,
     bool requireApproval = true,
     bool simulated = false,
+    bool nonDisruptive = false,
   }) =>
       _methods.invokeMethod('start', {
         'role': role.name.toUpperCase(),
@@ -51,6 +52,7 @@ class MeshEngine {
         'rounds': rounds,
         'requireApproval': requireApproval,
         'simulated': simulated,
+        'nonDisruptive': nonDisruptive,
       });
 
   Future<void> stop() => _methods.invokeMethod('stop');

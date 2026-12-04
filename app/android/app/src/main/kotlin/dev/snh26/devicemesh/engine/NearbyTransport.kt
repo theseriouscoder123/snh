@@ -6,6 +6,8 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionOptions
+import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsClient
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
@@ -35,7 +37,14 @@ class NearbyTransport(
     private val name: String,
     private val log: (String) -> Unit,
     private val strategy: Strategy = Strategy.P2P_STAR,
+    /**
+     * A/B test (RESULTS.md, Phase 6 run 3b): ask Nearby not to upgrade links in ways that disturb the phone's Wi-Fi
+     * (ConnectionType.NON_DISRUPTIVE). Hypothesis: it avoids the shared Wi-Fi Direct group whose re-hosting dropped
+     * another phone's link. Expected cost: slower transfers. Off = Nearby's default (BALANCED).
+     */
+    private val nonDisruptive: Boolean = false,
 ) : Transport {
+    private val connectionType = if (nonDisruptive) ConnectionType.NON_DISRUPTIVE else ConnectionType.BALANCED
     override val localId = NodeId(name)
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context)
     private val channel = Channel<TransportEvent>(Channel.UNLIMITED)
@@ -107,8 +116,9 @@ class NearbyTransport(
     }
 
     override suspend fun startAdvertising() {
-        client.startAdvertising(name, SERVICE_ID, lifecycle, AdvertisingOptions.Builder().setStrategy(strategy).build()).await()
-        log("MESH advertising name=$name")
+        client.startAdvertising(name, SERVICE_ID, lifecycle,
+            AdvertisingOptions.Builder().setStrategy(strategy).setConnectionType(connectionType).build()).await()
+        log("MESH advertising name=$name non_disruptive=$nonDisruptive")
     }
 
     override suspend fun startDiscovery() {
@@ -126,7 +136,7 @@ class NearbyTransport(
     override suspend fun connect(peer: NodeId) {
         connectRequestedAt[peer.v] = now()
         try {
-            client.requestConnection(name, peer.v, lifecycle).await()
+            client.requestConnection(name, peer.v, lifecycle, ConnectionOptions.Builder().setConnectionType(connectionType).build()).await()
         } catch (e: Exception) {
             log("MESH request_failed endpoint=${peer.v} error=${e.message}")
             emit(TransportEvent.Disconnected(peer)) // lets the worker try again on the next PeerFound

@@ -68,6 +68,7 @@ class MainActivity : FlutterActivity() {
                         role, call.argument("name")!!, call.argument("pairingCode")!!, call.argument("rounds")!!,
                         call.argument<Boolean>("requireApproval") ?: true,
                         simulated = call.argument<Boolean>("simulated") ?: false,
+                        nonDisruptive = call.argument<Boolean>("nonDisruptive") ?: false,
                     )
                     result.success(null)
                 }
