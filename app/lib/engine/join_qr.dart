@@ -15,7 +15,7 @@ class JoinQr {
 
   String encode() => Uri(scheme: 'devicemesh', path: 'join', queryParameters: {'code': code, 'mesh': mesh}).toString();
 
-  /// Null if [raw] isn't a DeviceMesh join code (e.g. someone scanned a different QR code).
+  /// Null if [raw] isn't a PhoneNix join code (e.g. someone scanned a different QR code).
   static JoinQr? parse(String raw) {
     final uri = Uri.tryParse(raw.trim());
     if (uri == null || uri.scheme != 'devicemesh' || uri.path != 'join') return null;

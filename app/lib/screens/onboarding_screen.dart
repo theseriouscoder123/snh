@@ -76,7 +76,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(kPagePadding, 12, 8, 0),
             child: Row(children: [
-              const MeshLogo(size: 32),
+              const MeshLogo(size: 32, animate: true),
               const Spacer(),
               Semantics(
                 label: 'Step ${_page + 1} of 3',
@@ -136,8 +136,11 @@ class _Welcome extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     return ListView(padding: const EdgeInsets.all(kPagePadding), children: [
       const SizedBox(height: 8),
-      const ArtPanel(Art.mesh, height: 200),
+      const FadeSlideIn(delay: Duration(milliseconds: 150), child: ArtPanel(Art.mesh, height: 200)),
       const SizedBox(height: 28),
+      Text('$kAppName · phones that rise together',
+          style: text.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary, letterSpacing: 0.4)),
+      const SizedBox(height: 8),
       Text('Many phones.\nOne computer.', style: text.displaySmall),
       const SizedBox(height: 12),
       Text(
@@ -145,9 +148,15 @@ class _Welcome extends StatelessWidget {
         style: text.bodyLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
       const SizedBox(height: 28),
-      const _Feature(icon: Icons.wifi_off_rounded, title: 'Works offline', body: 'Phones talk directly over Bluetooth and Wi-Fi.'),
-      const _Feature(icon: Icons.lock_rounded, title: 'Private by design', body: 'Every message is encrypted, and you approve each phone.'),
-      const _Feature(icon: Icons.tune_rounded, title: 'You stay in control', body: 'Pause anytime, limit battery and CPU, see everything that ran.'),
+      FadeSlideIn(
+          delay: const Duration(milliseconds: 300),
+          child: const _Feature(icon: Icons.wifi_off_rounded, title: 'Works offline', body: 'Phones talk directly over Bluetooth and Wi-Fi.')),
+      FadeSlideIn(
+          delay: const Duration(milliseconds: 390),
+          child: const _Feature(icon: Icons.lock_rounded, title: 'Private by design', body: 'Every message is encrypted, and you approve each phone.')),
+      FadeSlideIn(
+          delay: const Duration(milliseconds: 480),
+          child: const _Feature(icon: Icons.tune_rounded, title: 'You stay in control', body: 'Pause anytime, limit battery and CPU, see everything that ran.')),
     ]);
   }
 }

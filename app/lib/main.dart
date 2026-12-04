@@ -9,6 +9,7 @@ import 'screens/setup_screen.dart';
 import 'screens/shell.dart';
 import 'screens/trust_screen.dart';
 import 'ui/app_prefs.dart';
+import 'ui/brand.dart';
 import 'ui/theme.dart';
 
 void main() {
@@ -41,7 +42,7 @@ class DeviceMeshApp extends StatelessWidget {
     return ListenableBuilder(
       listenable: prefs,
       builder: (context, _) => MaterialApp(
-        title: 'DeviceMesh',
+        title: kAppName,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),

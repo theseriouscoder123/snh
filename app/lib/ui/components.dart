@@ -379,3 +379,58 @@ void announce(BuildContext context, String message) {
 
 /// "1 phone", "3 phones".
 String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : (many ?? '${one}s')}';
+
+/// Fades a widget in while it rises a few pixels, once, after [delay]. Used on the first screens so their parts arrive
+/// in order (staggered) instead of all at once. Skipped when Android's "remove animations" setting is on.
+class FadeSlideIn extends StatefulWidget {
+  const FadeSlideIn({super.key, required this.child, this.delay = Duration.zero});
+
+  final Widget child;
+  final Duration delay;
+
+  @override
+  State<FadeSlideIn> createState() => _FadeSlideInState();
+}
+
+class _FadeSlideInState extends State<FadeSlideIn> with SingleTickerProviderStateMixin {
+  static const _run = Duration(milliseconds: 380);
+
+  // One controller covers the delay too (an Interval holds the value at 0 until the delay is over), so there is no
+  // separate timer to cancel if the screen closes early.
+  late final AnimationController _c = AnimationController(vsync: this, duration: widget.delay + _run);
+  late final _curve = CurvedAnimation(
+    parent: _c,
+    curve: Interval(widget.delay.inMilliseconds / (widget.delay + _run).inMilliseconds, 1, curve: Curves.easeOutCubic),
+  );
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (MediaQuery.of(context).disableAnimations) {
+      _c.value = 1;
+    } else {
+      _c.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _curve.dispose();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _curve,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, 0.08), end: Offset.zero).animate(_curve),
+        child: widget.child,
+      ),
+    );
+  }
+}

@@ -175,7 +175,9 @@ class _SetupScreenState extends State<SetupScreen> {
                     ReadinessList(status: st, engine: widget.engine),
                   ],
                   const SizedBox(height: 24),
-                  _ChoiceCard(
+                  FadeSlideIn(
+                    delay: const Duration(milliseconds: 220),
+                    child:                   _ChoiceCard(
                     icon: Icons.hub_rounded,
                     title: 'Start a mesh',
                     body: 'This phone invites others and shares out the work.',
@@ -186,8 +188,11 @@ class _SetupScreenState extends State<SetupScreen> {
                       label: const Text('Start a mesh'),
                     ),
                   ),
+                  ),
                   const SizedBox(height: 14),
-                  _ChoiceCard(
+                  FadeSlideIn(
+                    delay: const Duration(milliseconds: 300),
+                    child:                   _ChoiceCard(
                     icon: Icons.group_add_rounded,
                     title: 'Join a mesh',
                     body: 'Scan the code on another phone, or type it in.',
@@ -209,8 +214,11 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ]),
                   ),
+                  ),
                   const SizedBox(height: 14),
-                  AppCard(
+                  FadeSlideIn(
+                    delay: const Duration(milliseconds: 380),
+                    child:                   AppCard(
                     onTap: _starting ? null : () => _start(MeshRole.coordinator, simulated: true),
                     child: Row(children: [
                       Icon(Icons.science_outlined, color: s.tertiary),
@@ -224,6 +232,7 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                       Icon(Icons.chevron_right_rounded, color: s.onSurfaceVariant),
                     ]),
+                  ),
                   ),
                   const SizedBox(height: 20),
                   _Advanced(

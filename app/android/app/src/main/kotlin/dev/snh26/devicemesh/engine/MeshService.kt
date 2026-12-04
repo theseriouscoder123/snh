@@ -24,7 +24,7 @@ class MeshService : Service() {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Mesh session", NotificationManager.IMPORTANCE_LOW))
         }
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("DeviceMesh is running")
+            .setContentTitle("PhoneNix is running")
             .setContentText("Sharing this phone with nearby devices")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)

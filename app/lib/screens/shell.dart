@@ -21,12 +21,26 @@ class SessionShell extends StatefulWidget {
   State<SessionShell> createState() => _SessionShellState();
 }
 
-class _SessionShellState extends State<SessionShell> {
+class _SessionShellState extends State<SessionShell> with SingleTickerProviderStateMixin {
   int _tab = 0;
+
+  /// Tab change: the new tab fades in and rises a few pixels (a "fade through"). Short, so it never slows anyone down.
+  late final AnimationController _fade =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 220), value: 1);
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
+  }
 
   static const _titles = ['Home', 'Mesh', 'Activity', 'Settings'];
 
-  void _goTo(int tab) => setState(() => _tab = tab);
+  void _goTo(int tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    if (!MediaQuery.of(context).disableAnimations) _fade.forward(from: 0);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -56,14 +70,26 @@ class _SessionShellState extends State<SessionShell> {
       ),
       body: Column(children: [
         if (st.simulated) const SimulatedBanner(),
-        if (st.busy != null) _BusyStrip(st.busy!),
+        // The busy strip slides open and closed instead of making the page jump.
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          child: st.busy != null ? _BusyStrip(st.busy!) : const SizedBox(width: double.infinity),
+        ),
         Expanded(
-          child: IndexedStack(index: _tab, children: [
+          child: FadeTransition(
+            opacity: CurvedAnimation(parent: _fade, curve: Curves.easeOut),
+            child: SlideTransition(
+              position: Tween(begin: const Offset(0, 0.015), end: Offset.zero)
+                  .animate(CurvedAnimation(parent: _fade, curve: Curves.easeOutCubic)),
+              child: IndexedStack(index: _tab, children: [
             HomeTab(engine: widget.engine, state: st, goTo: _goTo, prefs: widget.prefs),
             MeshTab(engine: widget.engine, state: st),
             ActivityTab(engine: widget.engine, state: st),
             SettingsTab(engine: widget.engine, prefs: widget.prefs, state: st),
-          ]),
+              ]),
+            ),
+          ),
         ),
       ]),
       bottomNavigationBar: NavigationBar(

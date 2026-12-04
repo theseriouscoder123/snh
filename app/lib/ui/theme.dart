@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// DeviceMesh design system: graphite neutrals + one signal orange, dark first (light available).
+/// PhoneNix design system: graphite neutrals + one signal orange, dark first (light available).
 ///
 /// Every colour on screen comes from here (ColorScheme + [MeshTokens]); screens never hard-code colours. Text/background
 /// pairs meet WCAG AA (4.5:1 for text, 3:1 for large text and UI parts) in both themes. That's why the light theme

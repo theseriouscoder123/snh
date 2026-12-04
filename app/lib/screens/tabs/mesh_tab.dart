@@ -5,6 +5,7 @@ import '../../engine/jobs.dart';
 import '../../engine/join_qr.dart';
 import '../../engine/mesh_engine.dart';
 import '../../engine/models.dart';
+import '../../ui/brand.dart';
 import '../../ui/components.dart';
 import '../../widgets/mesh_view.dart';
 import 'session_widgets.dart';
@@ -85,7 +86,7 @@ class _InviteCard extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Invite phones', style: text.titleMedium),
               const SizedBox(height: 2),
-              Text('On another phone: DeviceMesh → Scan QR', style: text.bodySmall),
+              Text('On another phone: PhoneNix → Scan QR', style: text.bodySmall),
             ]),
           ),
           IconButton(
@@ -104,7 +105,7 @@ class _InviteCard extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
-              child: QrImageView(data: data, size: 220, padding: EdgeInsets.zero),
+              child: JoinQrCode(data: data, size: 220),
             ),
           ),
         ),
@@ -147,7 +148,7 @@ class _BigQr extends StatelessWidget {
             final size = (box.maxWidth < box.maxHeight ? box.maxWidth : box.maxHeight) - 64;
             return Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                QrImageView(data: data, size: size.clamp(160, 420), padding: const EdgeInsets.all(16)),
+                Padding(padding: const EdgeInsets.all(16), child: JoinQrCode(data: data, size: size.clamp(160, 420))),
                 const SizedBox(height: 16),
                 CodeText(code, size: 34, color: ink),
               ]),
@@ -301,6 +302,41 @@ class _WorkerLink extends StatelessWidget {
           Text('Verification code', style: text.labelMedium),
           CodeText(state.verifyCode!, size: 28),
         ],
+      ]),
+    );
+  }
+}
+
+/// The join QR code with the PhoneNix mark in the middle. The logo hides part of the code, so the code uses the highest
+/// error correction (H: up to ~30% of it can be unreadable and it still scans). The logo covers about 5% (22% of the
+/// width squared), well inside that. Square modules, not dots: scanning speed on budget phones matters more here.
+class JoinQrCode extends StatelessWidget {
+  const JoinQrCode({super.key, required this.data, required this.size});
+
+  final String data;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = Color(0xFF1B1F24); // the logo's graphite, so code and logo look like one piece
+    final logo = size * 0.22;
+    return SizedBox.square(
+      dimension: size,
+      child: Stack(alignment: Alignment.center, children: [
+        QrImageView(
+          data: data,
+          size: size,
+          padding: EdgeInsets.zero,
+          errorCorrectionLevel: QrErrorCorrectLevel.H,
+          eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: ink),
+          dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: ink),
+        ),
+        // A white ring around the logo keeps the modules next to it from touching it (clean edge, easier to scan).
+        Container(
+          padding: EdgeInsets.all(logo * 0.09),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(logo * 0.3)),
+          child: MeshLogo(size: logo),
+        ),
       ]),
     );
   }

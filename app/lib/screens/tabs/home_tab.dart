@@ -100,7 +100,7 @@ class HomeTab extends StatelessWidget {
           tone: Tone.info,
           icon: Icons.qr_code_2_rounded,
           title: 'Add phones to get started',
-          body: 'On another phone, open DeviceMesh and tap Scan QR.',
+          body: 'On another phone, open PhoneNix and tap Scan QR.',
           action: TextButton(onPressed: () => goTo(1), child: const Text('Show QR code')),
         ),
       const SectionHeader('Run on the mesh', top: 20),
