@@ -52,9 +52,9 @@ technical architecture or workflow · GitHub repo · live demo (where applicable
 AI/model/dataset details.
 
 ## Open questions (asked or to ask support@spectov.in / +91 70428 60263)
-- [ ] Exact submission time on 6 Dec, and which submission platform
+- [x] Submission platform: SpectoV's own submission platform; deadline 6 Dec 2026, 11:59 pm IST (participant, 4 Dec)
 - [ ] Are the top 3 overall or per track? Why don't the prize totals add up (₹5.5L stated vs ~₹6.5L itemised)?
 - [ ] Is there a finalist or live demo round? Format and date?
-- [ ] Is an APK or installable build required, or are repo + video enough?
+- [x] No hosted APK needed: the GitHub repo (plus the video) is what is submitted (participant, 4 Dec)
 - [ ] Only the 5 listed problem statements, or are open ideas allowed?
 - [ ] Anything new in the kick-off email (check spam too)
