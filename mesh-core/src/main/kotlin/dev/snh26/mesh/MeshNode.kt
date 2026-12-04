@@ -46,6 +46,8 @@ class MeshNode(
     private val smsSender: suspend (RelayMessage) -> String? = { "this phone can't send texts" },
     /** Feature #10: the group's outbox and positions changed (whatever this phone's role). */
     private val onRelayBoard: (RelayBoard) -> Unit = {},
+    /** This (worker) phone was told the mesh is closed: the host ends the session. */
+    private val onClosed: () -> Unit = {},
 ) {
     val name: String get() = transport.localId.v
 
@@ -54,12 +56,17 @@ class MeshNode(
     var worker: Worker? = null
         private set
 
-    fun startCoordinator(term: Int = 1, preApproved: Set<String> = emptySet(), preBanned: Set<String> = emptySet()): Coordinator =
+    fun startCoordinator(
+        term: Int = 1,
+        preApproved: Set<String> = emptySet(),
+        preBanned: Set<String> = emptySet(),
+        requireApproval: Boolean = config.requireApproval,
+    ): Coordinator =
         Coordinator(
             transport, scope, secret, config, clock, env, log,
             local = LocalCompute(localCaps, executors), localName = name, onTaskDone = onTaskDone,
             term = term, preApproved = preApproved, preBanned = preBanned,
-            localSms = ::sendText,
+            localSms = ::sendText, requireApproval = requireApproval,
         ).also {
             coordinator = it
             it.onPluginOffer = onPluginOffer
@@ -69,7 +76,8 @@ class MeshNode(
 
     fun startWorker(): Worker = Worker(transport, scope, secret, caps, executors, config, log, clock).also { w ->
         worker = w
-        w.onTakeOver = { r -> scope.launch { takeOver(r.term, r.coordinator, r.successors.toSet(), r.banned.toSet()) } }
+        w.onTakeOver = { r -> scope.launch { takeOver(r.term, r.coordinator, r.successors.toSet(), r.banned.toSet(), r.requireApproval) } }
+        w.onClosed = onClosed
         w.onActive = {
             w.lastOutageMs?.let { if (w.state == Worker.State.ACTIVE) onRejoined(it) }
             scope.launch {
@@ -92,11 +100,13 @@ class MeshNode(
     }
 
     /** Worker -> coordinator. The phones from the old roster are let in without approval: they were already approved. */
-    private suspend fun takeOver(oldTerm: Int, lost: String, members: Set<String>, banned: Set<String> = emptySet()) {
+    private suspend fun takeOver(
+        oldTerm: Int, lost: String, members: Set<String>, banned: Set<String> = emptySet(), requireApproval: Boolean = false,
+    ) {
         val w = worker ?: return
         w.stop()
         worker = null
-        startCoordinator(oldTerm + 1, members, banned)
+        startCoordinator(oldTerm + 1, members, banned, requireApproval)
         log("MESH took_over lost=$lost term=${oldTerm + 1} members=${members.size}")
         onTookOver(oldTerm + 1, lost)
         owned.values.toList().forEach { dispatch(it) } // this phone's own unfinished jobs now run here

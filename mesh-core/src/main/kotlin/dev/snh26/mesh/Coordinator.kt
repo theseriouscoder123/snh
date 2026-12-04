@@ -8,6 +8,7 @@ import dev.snh26.mesh.job.TileJob
 import dev.snh26.mesh.protocol.Blobs
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Denied
+import dev.snh26.mesh.protocol.MeshClosed
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
@@ -186,7 +187,35 @@ class Coordinator(
     preBanned: Set<String> = emptySet(),
     /** Feature #10: sends a Relay message as an SMS from THIS phone; returns null if sent, else the reason it wasn't. */
     private val localSms: (suspend (RelayMessage) -> String?)? = null,
+    /** Initial approval setting; a coordinator that took over gets the old one's (from the roster). */
+    requireApproval: Boolean = config.requireApproval,
 ) {
+    /** New phones wait for the user's Approve tap. The user can switch this during the session (setRequireApproval). */
+    var requireApproval: Boolean = requireApproval
+        private set
+
+    /**
+     * The user switched approval on or off mid-session. Off admits the phones already waiting: they have the pairing
+     * code, which is exactly what "no approval" lets in. Phones already admitted are never affected.
+     */
+    suspend fun setRequireApproval(on: Boolean) {
+        if (on == requireApproval) return
+        requireApproval = on
+        log("MESH approval_changed on=$on waiting=${pendingJoins.size}")
+        if (!on) pendingJoins.keys.toList().forEach { approve(it) }
+        lastRosterAt = -1L // tell the successors now
+    }
+
+    /**
+     * The user closed the mesh for everyone: every phone (admitted or waiting) is told, so it stops and deletes what it
+     * holds instead of taking over. The host stops the transport shortly after, once the message had time to go out.
+     */
+    suspend fun closeMesh() {
+        log("MESH mesh_closed phones=${workers.values.count { !it.isLocal }} waiting=${pendingJoins.size}")
+        val to = workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.map { it.id } + pendingJoins.keys
+        to.forEach { send(it, Frame(MeshClosed)) }
+    }
+
     private class WorkerState(
         val id: NodeId,
         var name: String,
@@ -558,7 +587,7 @@ class Coordinator(
         // Already admitted and alive: just a repeated JOIN. A DEAD entry coming back goes through admission again.
         if (workers[from]?.status?.let { it != NodeStatus.DEAD } == true) return register(from, m.caps, m.node)
         val code = links[from]?.link?.verifyCode ?: return
-        if (config.requireApproval && m.node !in approvedNames) {
+        if (requireApproval && m.node !in approvedNames) {
             if (from !in pendingJoins) {
                 record(CoordinatorEvent.JoinRequested(from, m.node, code, clock()))
                 log("MESH join_requested node=$from name=${m.node} verify=$code")
@@ -699,7 +728,7 @@ class Coordinator(
         val successors = Succession.order(admitted.filter { it.status == NodeStatus.ALIVE }.map {
             Succession.Candidate(it.name, it.caps.cpuCores, it.caps.ramMb, it.caps.batteryPct, it.caps.charging)
         })
-        val r = Frame(Roster(term, localName, successors, banned.toList()))
+        val r = Frame(Roster(term, localName, successors, banned.toList(), requireApproval))
         admitted.forEach { send(it.id, r) }
     }
 

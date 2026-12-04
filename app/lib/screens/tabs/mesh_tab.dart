@@ -8,6 +8,7 @@ import '../../engine/models.dart';
 import '../../ui/brand.dart';
 import '../../ui/components.dart';
 import '../../widgets/mesh_view.dart';
+import '../shell.dart';
 import 'session_widgets.dart';
 
 /// Who is in the mesh: invite (QR + code), approve, and every phone's health and work.
@@ -25,7 +26,7 @@ class MeshTab extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(kPagePadding, 4, kPagePadding, 32),
       children: coordinator
           ? [
-              if (state.pairingCode != null && !state.simulated) _InviteCard(state: state),
+              if (state.pairingCode != null && !state.simulated) _InviteCard(state: state, engine: engine),
               if (state.simulated)
                 const Notice(
                   tone: Tone.info,
@@ -52,6 +53,13 @@ class MeshTab extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text('Removed this session: ${state.banned.join(', ')}', style: Theme.of(context).textTheme.bodySmall),
               ],
+              const SizedBox(height: 18),
+              OutlinedButton.icon(
+                onPressed: () => leaveMesh(context, engine, state),
+                style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                icon: const Icon(Icons.power_settings_new_rounded),
+                label: const Text('Leave or close the mesh'),
+              ),
             ]
           : [
               _WorkerLink(state: state),
@@ -70,9 +78,10 @@ class MeshTab extends StatelessWidget {
 }
 
 class _InviteCard extends StatelessWidget {
-  const _InviteCard({required this.state});
+  const _InviteCard({required this.state, required this.engine});
 
   final MeshState state;
+  final MeshEngine engine;
 
   @override
   Widget build(BuildContext context) {
@@ -113,13 +122,60 @@ class _InviteCard extends StatelessWidget {
         Text('or type the code', style: text.bodySmall),
         const SizedBox(height: 2),
         CodeText(state.pairingCode!, size: 30),
-        const SizedBox(height: 8),
-        Text(
-          state.requireApproval ? 'You approve each phone after comparing a 4-digit code.' : 'Phones with the code join right away.',
-          style: text.bodySmall,
-          textAlign: TextAlign.center,
-        ),
+        const SizedBox(height: 6),
+        _ApprovalSwitch(state: state, engine: engine),
       ]),
+    );
+  }
+}
+
+/// Join approval, changeable at any time during the session. Turning it off is confirmed (anyone with the code can then
+/// join, and phones waiting now are let in); the setting is carried in the roster, so it survives a failover.
+class _ApprovalSwitch extends StatefulWidget {
+  const _ApprovalSwitch({required this.state, required this.engine});
+
+  final MeshState state;
+  final MeshEngine engine;
+
+  @override
+  State<_ApprovalSwitch> createState() => _ApprovalSwitchState();
+}
+
+class _ApprovalSwitchState extends State<_ApprovalSwitch> {
+  /// What the user just picked, shown until the engine's state (2 updates a second) agrees.
+  bool? _picked;
+
+  @override
+  void didUpdateWidget(_ApprovalSwitch old) {
+    super.didUpdateWidget(old);
+    if (_picked == widget.state.requireApproval) _picked = null;
+  }
+
+  Future<void> _set(bool on) async {
+    if (!on) {
+      final waiting = widget.state.pendingJoins.length;
+      final ok = await confirmAction(
+        context,
+        title: 'Turn off approval?',
+        body: 'Any phone with the pairing code joins right away, without the 4-digit check.'
+            '${waiting > 0 ? ' The ${plural(waiting, 'phone')} waiting now will be let in.' : ''}',
+        confirmLabel: 'Turn off',
+      );
+      if (!ok) return;
+    }
+    setState(() => _picked = on);
+    await widget.engine.setRequireApproval(on);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final on = _picked ?? widget.state.requireApproval;
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Approve each phone'),
+      subtitle: Text(on ? 'You compare a 4-digit code before a phone joins.' : 'Phones with the code join right away.'),
+      value: on,
+      onChanged: _set,
     );
   }
 }

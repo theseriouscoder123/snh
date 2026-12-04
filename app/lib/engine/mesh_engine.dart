@@ -72,6 +72,12 @@ class MeshEngine {
 
   Future<void> stop() => _methods.invokeMethod('stop');
 
+  /// Coordinator: end the session for every phone (nobody takes over), then stop here.
+  Future<void> closeMesh() => _methods.invokeMethod('closeMesh');
+
+  /// Coordinator: turn join approval on or off mid-session (off also admits the phones waiting now).
+  Future<void> setRequireApproval(bool on) => _methods.invokeMethod('setRequireApproval', {'on': on});
+
   /// Coordinator: let a waiting phone in, or turn it away.
   Future<void> approve(String id) => _methods.invokeMethod('approve', {'id': id});
   Future<void> deny(String id) => _methods.invokeMethod('deny', {'id': id});

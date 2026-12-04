@@ -38,6 +38,13 @@ data object Welcome : MeshMessage
 @Serializable @SerialName("denied")
 data object Denied : MeshMessage
 
+/**
+ * The coordinator's user closed the mesh for everyone: workers stop, delete what they hold and do NOT take over
+ * (unlike a coordinator that just disappears, see Roster).
+ */
+@Serializable @SerialName("closed")
+data object MeshClosed : MeshMessage
+
 /** Data minimisation: the job is finished, so workers delete any cached results of it. */
 @Serializable @SerialName("jobdone")
 data class JobDone(val jobId: String) : MeshMessage
@@ -73,6 +80,8 @@ data class Roster(
     val successors: List<String>,
     /** Feature #9: phones removed by the user. A coordinator that takes over keeps them out too. */
     val banned: List<String> = emptyList(),
+    /** Whether new phones need approval right now (the user can change it mid-session); a successor keeps it. */
+    val requireApproval: Boolean = false,
 ) : MeshMessage
 
 /**

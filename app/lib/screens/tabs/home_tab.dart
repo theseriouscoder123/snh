@@ -181,7 +181,7 @@ class HomeTab extends StatelessWidget {
   List<Widget> _worker(BuildContext context) {
     final active = state.workerState == WorkerJoinState.active;
     return [
-      _JoinProgress(state: state),
+      _JoinProgress(state: state, onLeave: engine.stop),
       const SizedBox(height: 16),
       ..._needsYou(context),
       MetricRow([
@@ -259,15 +259,33 @@ class _MeshHero extends StatelessWidget {
 
 /// Worker: where joining is at, with the verification code when it matters.
 class _JoinProgress extends StatelessWidget {
-  const _JoinProgress({required this.state});
+  const _JoinProgress({required this.state, required this.onLeave});
 
   final MeshState state;
+  final VoidCallback onLeave;
 
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final s = Theme.of(context).colorScheme;
     final ws = state.workerState;
+    if (ws == WorkerJoinState.closed) {
+      return AppCard(
+        padding: const EdgeInsets.all(18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.power_settings_new_rounded, color: s.error),
+            const SizedBox(width: 12),
+            Expanded(child: Text('The mesh was closed', style: text.titleLarge)),
+          ]),
+          const SizedBox(height: 6),
+          Text('The coordinator ended the session for everyone. Nothing from it is kept on this phone.',
+              style: text.bodyMedium?.copyWith(color: s.onSurfaceVariant)),
+          const SizedBox(height: 14),
+          FilledButton.icon(onPressed: onLeave, icon: const Icon(Icons.home_rounded), label: const Text('Back to start')),
+        ]),
+      );
+    }
     if (ws == WorkerJoinState.denied) {
       return Notice(
         tone: Tone.error,

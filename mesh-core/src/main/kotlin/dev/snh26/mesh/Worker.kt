@@ -6,6 +6,7 @@ import dev.snh26.mesh.job.TaskKinds
 import dev.snh26.mesh.protocol.Blobs
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.Denied
+import dev.snh26.mesh.protocol.MeshClosed
 import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
@@ -102,7 +103,13 @@ class Worker(
         clock: () -> Long = { System.nanoTime() / 1_000_000 },
     ) : this(transport, scope, secret, caps, mapOf(TaskKinds.HASH to executor), config, log, clock)
 
-    enum class State { SEARCHING, CONNECTING, HANDSHAKE, AWAITING_APPROVAL, ACTIVE, DENIED }
+    /** DENIED: declined or wrong code. CLOSED: the coordinator closed the mesh. Both are final for this session. */
+    enum class State { SEARCHING, CONNECTING, HANDSHAKE, AWAITING_APPROVAL, ACTIVE, DENIED, CLOSED }
+
+    private val gaveUp get() = state == State.DENIED || state == State.CLOSED
+
+    /** The coordinator closed the mesh for everyone (this phone has already stopped and deleted what it held). */
+    var onClosed: () -> Unit = {}
 
     private var coordinator: NodeId? = null
     private var connecting = false
@@ -195,7 +202,7 @@ class Worker(
 
     private suspend fun onEvent(e: TransportEvent) {
         when (e) {
-            is TransportEvent.PeerFound -> if (coordinator == null && !connecting && state != State.DENIED) {
+            is TransportEvent.PeerFound -> if (coordinator == null && !connecting && !gaveUp) {
                 connecting = true
                 state = State.CONNECTING
                 transport.connect(e.peer)
@@ -239,7 +246,7 @@ class Worker(
         coordinator = null
         link = null
         connecting = false
-        if (state == State.DENIED || stopped) return
+        if (gaveUp || stopped) return
         state = State.SEARCHING
         val mySession = session
         scope.launch {
@@ -274,7 +281,7 @@ class Worker(
     private fun rediscover() {
         scope.launch {
             delay(config.heartbeatIntervalMs) // brief back-off so a flapping radio doesn't spin
-            if (coordinator == null && !connecting && state != State.DENIED) {
+            if (coordinator == null && !connecting && !gaveUp) {
                 log("MESH rediscover")
                 transport.startDiscovery()
             }
@@ -367,6 +374,18 @@ class Worker(
                     val error = onRelaySend(msg.msg)
                     coordinator?.let { send(it, RelayDone(msg.msg.id, error)) }
                 }
+                return
+            }
+            is MeshClosed -> {
+                // Not a failure: nobody takes over. Stop work and delete everything this phone holds for the mesh.
+                state = State.CLOSED
+                lastError = "the coordinator closed the mesh"
+                log("MESH mesh_closed_by_coordinator held_deleted=${results.size}")
+                heartbeats?.cancel()
+                running.values.forEach { it.cancel() }
+                running.clear()
+                results.clear()
+                onClosed()
                 return
             }
             is Denied -> {

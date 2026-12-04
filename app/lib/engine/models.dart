@@ -346,7 +346,7 @@ class PendingJoin {
 }
 
 /// Worker join progress (mirrors Worker.State in mesh-core).
-enum WorkerJoinState { searching, connecting, handshake, awaitingApproval, active, denied }
+enum WorkerJoinState { searching, connecting, handshake, awaitingApproval, active, denied, closed }
 
 WorkerJoinState? _joinState(String? s) => switch (s) {
       'SEARCHING' => WorkerJoinState.searching,
@@ -355,6 +355,7 @@ WorkerJoinState? _joinState(String? s) => switch (s) {
       'AWAITING_APPROVAL' => WorkerJoinState.awaitingApproval,
       'ACTIVE' => WorkerJoinState.active,
       'DENIED' => WorkerJoinState.denied,
+      'CLOSED' => WorkerJoinState.closed,
       _ => null,
     };
 

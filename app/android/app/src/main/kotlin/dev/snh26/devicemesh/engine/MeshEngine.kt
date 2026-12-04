@@ -288,6 +288,10 @@ object MeshEngine {
                     bench("failover_rejoin_ms", ms, "role=worker")
                     note("info", "Rejoined the mesh after the coordinator was lost (${"%.1f".format(ms / 1000.0)} s)")
                 },
+                onClosed = {
+                    log("MESH mesh_closed_by_coordinator")
+                    note("warn", "The coordinator closed the mesh for everyone")
+                },
             )
             node = n
             when (role) {
@@ -441,6 +445,32 @@ object MeshEngine {
     /** The coordinator's user approved / declined a phone that asked to join (see MeshConfig.requireApproval). */
     fun approve(id: String) = scope.launch { coordinator?.approve(NodeId(id)) }
     fun deny(id: String) = scope.launch { coordinator?.deny(NodeId(id)) }
+
+    /**
+     * The coordinator turns join approval on or off mid-session. Off admits the phones already waiting. The setting
+     * travels in the roster, so whoever takes over after a failover keeps it.
+     */
+    fun setRequireApproval(on: Boolean) = scope.launch {
+        val c = coordinator ?: return@launch
+        if (simNet == null) requireApproval = on
+        c.setRequireApproval(on)
+        log("MESH approval required=$on")
+        note("info", if (on) "New phones now need your approval to join" else "Approval turned off: phones join with the code alone")
+    }
+
+    /**
+     * "Close mesh for everyone": the coordinator tells every phone the session is over (so nobody takes over), then
+     * stops here. A short pause lets the message reach the phones before the radio goes off.
+     */
+    fun closeMesh(done: () -> Unit) = scope.launch {
+        val c = coordinator
+        if (c != null) {
+            c.closeMesh()
+            log("MESH mesh_closed workers=${c.peerIds().size}")
+            delay(1000)
+        }
+        main.post { stop(); done() }
+    }
 
     private class SimSpec(
         val name: String, val slowdown: Double, val cores: Int, val ramMb: Long, val battery: Int, val internet: Boolean,
@@ -1016,7 +1046,7 @@ object MeshEngine {
             .put("timeline", synchronized(timeline) { JSONArray(timeline.toList()) })
             .put("pendingJoins", pending)
             .put("pairingCode", if (role == Role.COORDINATOR) pairingCode else JSONObject.NULL)
-            .put("requireApproval", requireApproval)
+            .put("requireApproval", coordinator?.requireApproval ?: requireApproval)
             .put("workerState", worker?.state?.name ?: JSONObject.NULL)
             .put("verifyCode", worker?.verifyCode ?: JSONObject.NULL)
             .put("lastError", worker?.lastError ?: JSONObject.NULL)

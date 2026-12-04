@@ -149,18 +149,70 @@ class _BusyStrip extends StatelessWidget {
   }
 }
 
-/// Leaving ends this phone's part. For a coordinator it also ends the mesh for everyone (another phone may take over).
+/// Leaving ends this phone's part. A coordinator chooses: hand over (the next phone in line takes over and the mesh
+/// carries on) or close the mesh for everyone (every phone is told the session is over; nobody takes over).
 Future<void> leaveMesh(BuildContext context, MeshEngine engine, MeshState st) async {
-  final coordinator = st.role == MeshRole.coordinator;
-  final ok = await confirmAction(
-    context,
-    title: coordinator ? 'End this mesh?' : 'Leave the mesh?',
-    body: coordinator
-        ? 'This phone stops coordinating. The other phones lose their coordinator; the next phone in line takes over '
-            'if it can. Anything running is stopped.'
-        : 'This phone stops taking work. Results it holds for the mesh are deleted.',
-    confirmLabel: coordinator ? 'End mesh' : 'Leave',
-    destructive: true,
+  if (st.role != MeshRole.coordinator) {
+    final ok = await confirmAction(
+      context,
+      title: 'Leave the mesh?',
+      body: 'This phone stops taking work. Results it holds for the mesh are deleted.',
+      confirmLabel: 'Leave',
+      destructive: true,
+    );
+    if (ok) engine.stop();
+    return;
+  }
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) {
+      final s = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(kPagePadding, 0, kPagePadding, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Leave this mesh?', style: text.titleLarge),
+            const SizedBox(height: 6),
+            Text('You are the coordinator. Choose what happens to the other phones.', style: text.bodyMedium?.copyWith(color: s.onSurfaceVariant)),
+            const SizedBox(height: 16),
+            AppCard(
+              onTap: () => Navigator.pop(context, 'leave'),
+              child: Row(children: [
+                Icon(Icons.swap_horiz_rounded, color: s.primary),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Leave, the mesh carries on', style: text.titleSmall),
+                    const SizedBox(height: 2),
+                    Text('The next phone in line takes over as coordinator. Work in progress continues.', style: text.bodySmall),
+                  ]),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 10),
+            AppCard(
+              onTap: () => Navigator.pop(context, 'close'),
+              child: Row(children: [
+                Icon(Icons.power_settings_new_rounded, color: s.error),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Close the mesh for everyone', style: text.titleSmall?.copyWith(color: s.error)),
+                    const SizedBox(height: 2),
+                    Text('Every phone is disconnected and deletes the results it holds. Nobody takes over.', style: text.bodySmall),
+                  ]),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 8),
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          ]),
+        ),
+      );
+    },
   );
-  if (ok) engine.stop();
+  if (choice == 'leave') engine.stop();
+  if (choice == 'close') await engine.closeMesh();
 }

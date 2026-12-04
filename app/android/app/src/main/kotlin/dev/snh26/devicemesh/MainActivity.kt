@@ -90,6 +90,8 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "stop" -> { MeshEngine.stop(); result.success(null) }
+                "closeMesh" -> { MeshEngine.closeMesh { result.success(null) } }
+                "setRequireApproval" -> { MeshEngine.setRequireApproval(call.argument<Boolean>("on")!!); result.success(null) }
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
                 // UI preferences (theme, onboarding done, device name): plain key/value, kept across launches.
                 "getUiPrefs" -> {
