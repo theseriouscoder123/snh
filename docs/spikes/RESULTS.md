@@ -334,6 +334,20 @@ phones run on the emulator's CPU and share its WebView, so times are not real me
 Real phones: not yet run. Demo D plan: publish Julia on one phone, accept on two, decline on one, render; then the
 tampered copy and the never-ending plugin.
 
+**Document scanner plugin (4 Dec 2026), env=fake** (JVM, Chicory), `DocScanTest`, 4 tests:
+- The plugin's output is byte-identical to the Kotlin reference, strip by strip.
+- A page cut into 2, 3 or 7 strips assembles to exactly the same scan as the page in one piece (no seams).
+- Synthetic page with light falling off to the right and a soft shadow (shadowed paper darker than lit ink, so one
+  global threshold cannot separate them): `BENCH spike=plugin env=fake metric=docscan_quality ink_black_pct=100
+  paper_white_pct=100`. A synthetic page, not a photo: real-photo quality is judged by eye on the phones.
+- Whole-page tasks (multi-page mode) give the same scan as the strips, for pages of different sizes (5th test).
+- **env=sim** (emulator `DeviceMesh_API_36.1`, simulator mode, 4 Dec): 6 synthetic register pages (1200 × 1600, 11.5 MP):
+  mesh 20,987 ms (Emulator 4 pages, Sim-Mid 2), this phone only 5,242 ms. **Not a measurement**: the simulated phones
+  are deliberately slowed copies running on the emulator's own CPU, so the mesh can only lose here. Recorded to show
+  the comparison works, not to compare.
+- Real phones: not yet run. Plan: 1 page and 10 pages, each on the mesh (Pixel + M04 + A31) and on this phone only;
+  record every `docscan_ms` line with the conditions (Pixel on wireless adb).
+
 ## Feature #8 — live task chart + "Why this phone?" (3 Dec 2026)
 
 **env=fake**, `WhyTest` (3 tests): all 30 tasks of a job carry an explanation and a send time; the explained phone is
@@ -368,3 +382,54 @@ reading finished; "What ran on this phone" listed the snapshot task (2,256 ms).
 **env=emulator:** the coordinator screen shows the QR code; decoding the screenshot with OpenCV gave
 `devicemesh:join?code=775143&mesh=sdk_gphone64_x86_64`. Dart tests: encode/parse round-trip, other QR codes and bad codes
 ignored. Not yet tested: scanning with a phone camera (the emulator has no real camera), which needs the phone session.
+
+## 4 Dec 2026 phone session (partial) — `env=real`
+
+Phones: Pixel 8, Galaxy M04, Galaxy A31 (same as Phase 6). **Condition:** the Pixel and the A31 were on **wireless adb**;
+the M04 on USB. Release build of 4 Dec (before the UI revamp). Raw logs: `logs/4dec/` (not committed). Only numbers
+read from those logs are listed; the session's other sections are still owed (see `docs/PHONE_TEST_4DEC.md`).
+
+**Feature #3, kill the coordinator (2 runs).** The Pixel was coordinating and was taken off the mesh. Both times the A31
+(first in line) took over and the M04 rejoined it without an approval tap.
+
+| Run | A31 took over | M04 `failover_rejoin_ms` (outage seen by the worker) |
+|---|---|---|
+| 1 | yes (takeover turn 3 s) | **5787 ms** |
+| 2 | yes, `took_over term=2 members=2`, 3.2 s after its turn started | **6866 ms** |
+
+The outage is timed from the moment the M04 decided the coordinator was gone (`Worker.lostCoordinator`) to its rejoin,
+so it leaves out the detection time (up to 5 s of silence, less if Nearby reports the disconnect first). It is not
+directly comparable with the simulated 8.2 s (D-014), which starts at the kill. The third run (and one with a job
+running) is still owed.
+
+**Feature #5, WebAssembly plugin speed** (Diagnostics → "WASM plugin speed": one 100×75 tile, 1,000 iterations, best of
+several runs; WebView output byte-identical to Kotlin in every run, `same=true`):
+
+| Phone | Built-in Kotlin | WebView WebAssembly (compute only) | Chicory interpreter | Sign + verify (ECDSA P-256) | Runaway plugin stopped after |
+|---|---|---|---|---|---|
+| Galaxy M04 | 17 ms | 23 ms (18 ms) | 19,546 ms | 13 ms | 2,044 ms (2 s limit; renderer killed, app survived) |
+| Galaxy A31 | 16 ms | 15 ms (12 ms) | 16,992 ms | 4 ms | 2,007 ms (same) |
+
+So on phones the WebView runs plugins at about the speed of built-in code; Chicory is only usable as the validator (D-013).
+Pixel 8: no lines in the pulled log (its wireless adb log was empty for this part).
+
+**Joining:** discovery 201–421 ms (A31, 6 joins) and 1,321–4,335 ms (M04, 7 joins); connect 336–873 ms (A31) and
+1,315–3,976 ms (M04).
+
+**By eye (participant), no numbers:** plugin marketplace demo passed (publish, accept/decline, tampered and never-ending
+plugin refused or stopped); trust controls passed. **Failed / open:** live interpreter in both directions (self-test
+works); QR join "took too long" on one phone (scanner settings changed since, not re-tested).
+
+## Feature #10 — Relay (4 Dec 2026)
+
+**env=fake** (`RelayTest`, 11 tests): a check-in posted on a phone with no signal went out through the only phone with
+signal: `BENCH relay_delivery_ms value=2076` with a simulated 2,000 ms SMS send. Handover when the sender loses signal
+(attempt 2 via the next phone), when the sender vanishes, and after the coordinator dies; no double text on a repeated
+request; the phone number never appears on the shared board.
+
+**env=sim** (emulator, simulator mode; simulated phones never send real SMS, they pretend for 800 ms):
+- Check-in from the emulator phone (no SIM), sent via Sim-Fast: 904 ms from post to "sent".
+- SOS with every simulated phone's signal off: waited; after switching Sim-Mid's signal on it went out via Sim-Mid,
+  26,822 ms after posting (most of that is the wait for signal).
+
+**Real SMS: not yet tested** (needs two phones with SIMs and a receiving number; `docs/PHONE_TEST_4DEC.md` §12).

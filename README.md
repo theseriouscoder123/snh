@@ -1,89 +1,108 @@
-# DeviceMesh: nearby phones become one computer
+<p align="center"><img src="docs/logo.png" width="112" alt="PhoneNix logo: a phoenix drawn as a mesh of phones"></p>
 
-**SNH'26 · App Development track · SNH-AD-04 (DeviceMesh)**
-Participant: _(name)_ · Registration ID: _(ID)_
+<h1 align="center">PhoneNix</h1>
+<p align="center"><b>Phones that rise together.</b> Nearby Android phones become one private, offline computer, and the
+work survives when a phone (even the one in charge) goes down.</p>
 
-DeviceMesh lets a few Android phones in the same room form a temporary, encrypted compute mesh, with no internet
-and no server. One phone coordinates. Every phone advertises what it can do (CPU speed, ML, internet), the work is split
-across them, and if a phone dies mid-job its work moves to the others automatically.
+**SNH'26 · App Development track · Problem statement SNH-AD-04 (DeviceMesh)**
+Participant: _(name)_ · Registration ID: _(ID)_ · Demo video: _(link)_
 
-> Demo video: _(link, added in Phase 7)_ · APK: _(link)_
+PhoneNix lets a few Android phones in the same room form a temporary, encrypted mesh with no internet and no server.
+Each phone says what it can do (CPU speed, camera, microphone, ML models, internet, mobile signal), the work is split
+across them, and when a phone dies its work moves to the others. If the coordinating phone dies, the next phone in line
+takes over and the job still finishes. That is the name: kill one, the rest rise.
+
+The repository and code names keep the problem statement's name (`DeviceMesh`, package `dev.snh26.devicemesh`).
+**PhoneNix** is the app's name.
 
 ---
 
 ## 1. The problem
 
-Every phone has a CPU, a camera, ML accelerators and sometimes a network connection, but apps treat each phone as an
-island. When five people are in a room (a field team, a classroom, a relief camp), the spare capacity of the other four
-phones is wasted, and the one phone with mobile data can't help the others.
+Every phone has a CPU, a camera, a microphone, ML accelerators and sometimes a network connection, but apps treat each
+phone as an island. When five people are in a room (a field team, a classroom, a relief camp), four phones' spare
+capacity is wasted, and the one phone with signal can't help the others.
 
-**Who it's for:** small groups that need compute or connectivity where there's little or none: field surveys, disaster
-response, classrooms, events.
+**Who it's for:** small groups that need compute or connectivity where there's little or none, such as disaster response,
+field surveys, treks, classrooms and events.
 
-## 2. What it does, mapped to the problem statement
+## 2. What it does
 
-| Expected output (SNH-AD-04) | How DeviceMesh does it | Where | Tested by |
+### Mapped to the problem statement's expected outputs
+
+| Expected output (SNH-AD-04) | How PhoneNix does it | Where | Tested by |
 |---|---|---|---|
-| **Multi-device discovery** | Google Nearby Connections (Bluetooth + Wi-Fi, P2P_STAR). Workers find the coordinator and rejoin on their own after a drop | `engine/NearbyTransport.kt`, `Worker.kt` | `MeshJobTest` (rejoin, kill → revive) |
-| **Capability exchange** | Every heartbeat carries cores, RAM, battery, camera/mic and the **task kinds the phone can run right now** (`fetch` only while it has validated internet, `label` only if ML Kit started) | `protocol/Protocol.kt`, `engine/Executors.kt` | `UseCaseTest` (fetch only goes to the internet phone, job waits until a phone gains the capability) |
-| **Workload distribution** | Earliest-estimated-finish scheduling using each phone's learned speed per task kind. A 4× slower phone gets about 4× fewer tasks. The coordinator computes too | `Coordinator.kt` | `SchedulingTest` |
-| **Distributed execution** | Three real use cases: **A. mesh fractal**, **B. shared internet gateway**, **E. offline photo analysis with on-device ML Kit** | `job/`, `engine/Executors.kt`, `app/lib/screens/` | `UseCaseTest`, emulator walkthroughs |
-| **Device failure handling** | Heartbeat failure detector (suspect after 3 s, dead after 5 s on a steady link, adaptive on jittery ones). Tail re-execution: an idle phone copies a slow or suspect phone's task and the first result wins. Dead phones' tasks migrate to the front of the queue | `Coordinator.kt` | `MeshJobTest`, `SecurityTest` (false-dead tests), `ScalabilityTest` |
-| **Result aggregation** | Results are idempotent by task id (duplicates from retries or copies are ignored) and assembled in order: fractal image, weather list, searchable photo album | `Coordinator.kt`, `job/*` | `UseCaseTest` (tiled fractal == single render) |
-| **Security controls** | Pairing code → per-session key → **per-link AES-256-GCM** with replay protection; the coordinator **approves each phone** (4-digit code on both screens); allow-listed gateway (no open proxy); data minimisation (workers delete results when a job ends) | `security/Security.kt`, `Coordinator.kt`, `Worker.kt`, `job/Gateway.kt` | `SecurityTest` (one test per property) |
+| **Multi-device discovery** | Google Nearby Connections (Bluetooth + Wi-Fi, star topology). Join by **QR code** or by typing the pairing code. Workers rejoin on their own after a drop | `engine/NearbyTransport.kt`, `Worker.kt`, `screens/scan_join_screen.dart` | `MeshJobTest` (rejoin, kill → revive), `join_qr_test` |
+| **Capability exchange** | Every heartbeat carries cores, RAM, battery, camera/mic and the **task kinds the phone can run right now** (`fetch` only with working internet, `sms` only with mobile signal and the owner's OK, `stt.hi` only with the Hindi model, plugins only if installed) | `protocol/Protocol.kt`, `engine/Executors.kt` | `UseCaseTest`, `RelayTest`, `PluginMarketTest` |
+| **Workload distribution** | Earliest-estimated-finish scheduling with each phone's **learned speed per task kind**. A 4× slower phone gets about 4× fewer tasks. The coordinator computes too. Pipelines give each stage to a phone that can run it. **"Why this phone?"** explains every decision | `Coordinator.kt` | `SchedulingTest`, `WhyTest`, `PipelineTest` |
+| **Distributed execution** | Pipelines across phones (live interpreter), split work (fractal, photo analysis), surveys (every phone answers for itself), sandboxed **WebAssembly plugins** shared over the mesh | `job/`, `plugin/`, `engine/` | `UseCaseTest`, `InterpreterTest`, `SensingTest`, `PluginMarketTest` |
+| **Device failure handling** | Adaptive heartbeat failure detector. Tail re-execution (an idle phone copies a slow or silent phone's task; the first result wins). Dead phones' tasks migrate. **Coordinator failover**: a line of succession, takeover in turn, finished results handed over, so nothing is computed twice | `Coordinator.kt`, `MeshNode.kt`, `Succession.kt` | `MeshJobTest`, `FailoverTest`, `ScalabilityTest` |
+| **Result aggregation** | Results are idempotent by task id (retries and copies can't double-count) and assembled in order: fractal image, photo album with triage, translated speech, room snapshot, relay board | `Coordinator.kt`, `job/*` | `UseCaseTest` (tiled fractal == single render) |
+| **Security controls** | Per-link **AES-256-GCM** from the pairing code, with replay protection. The coordinator **approves each phone** (a 4-digit code shown on both screens; switchable mid-session) and can **close the mesh for everyone** (no takeover). Signed, sandboxed plugins. **Trust controls** on every phone. Faces blurred **before** a photo leaves the phone. Data minimisation | `security/`, `plugin/`, `Trust.kt`, `FaceBlur.kt` | `SecurityTest`, `TrustTest`, `PluginMarketTest`, `MeshControlTest` |
 
-### The three use cases
+### Features
 
-- **A. Mesh fractal.** A Mandelbrot image is cut into tiles that render on different phones. Each tile is outlined in the
-  colour of the phone that drew it, so the partitioning and any migration are visible at a glance.
-- **B. Shared internet.** Phones without internet send small, typed requests (weather for a city, an internet check)
-  through whichever phone currently has internet. Only two HTTPS hosts are allow-listed, with no redirects and a size cap,
-  so the gateway phone can never be used as an open proxy.
-- **E. Offline photo analysis (hero).** Photos are downscaled on the coordinator and spread across phones. Each phone runs
-  ML Kit image labelling and text recognition **on-device**. The result is a searchable album ("flood", "exit") with no
-  internet and no cloud.
+| # | Feature | What you see |
+|---|---|---|
+| 1 | **Pipeline jobs** | Items flow through stages that need different abilities. Stages overlap across phones and can be pinned to one phone (with a fallback if it dies) |
+| 2 | **Live interpreter** (Demo A) | Mic → speech-to-text → translate → speak, Hindi ⇄ English, each stage on a different phone, fully offline (Vosk + ML Kit Translation + Android TTS) |
+| 3 | **Kill the coordinator** (Demo B) | Take the coordinating phone away mid-job: the next phone in line takes over and the job finishes. Any phone can start a job |
+| 4 | **Disaster photo triage** (Demo C) | Photos analysed across phones with on-device ML Kit (labels + text), sorted urgent / high by explainable rules. Faces are pixelated **on the owner's phone** before sending. A report goes out through the share sheet |
+| 5 | **Plugin marketplace** (Demo D) | Signed WebAssembly plugins shared phone to phone, installed only with consent, run sandboxed (no network, no files, memory cap, time limit) and advertised as a new capability. Flagship plugin: **Document scanner**: photos of pages become clean black-and-white scans. One page is cut into strips across the phones that installed it; several pages are shared out page by page. A *this phone only* switch gives the baseline to compare against |
+| 6 | **Sensing mesh** | A room snapshot (noise, light, motion, battery from every phone), a remote camera and a synchronised multi-phone capture |
+| 7 | **Join by QR code** | Scan the coordinator's code to join |
+| 8 | **Live task chart + "Why this phone?"** | Every task on a timeline per phone; tap one to see why the scheduler picked that phone |
+| 9 | **Trust controls** | Battery floor, charging-only, CPU cap, thermal back-off, a "mesh is using your mic/camera" bar, a log of what ran on this phone, remove/ban a phone |
+| 10 | **Relay: one bar of signal** | A check-in or SOS from any phone goes out as a **real SMS** from whichever phone has mobile signal. If that phone loses signal, another one takes over. The group's last positions are shared |
 
-There is also a **simulator mode** ("Try the simulator") that runs the same engine with three simulated phones on one
-device, so the app can be explored without three phones. Every simulator screen carries a **SIMULATED** banner.
+Plus a **simulator mode** ("Try the simulator") that runs the same engine with three simulated phones on one device,
+so the app can be explored without several phones. Every simulator screen carries a **SIMULATED** banner, and simulated
+phones never send real SMS.
 
 ## 3. Architecture
 
 ```mermaid
 flowchart LR
   subgraph Phone["Each Android phone"]
-    UI["Flutter UI<br/>setup · live mesh · use cases · timeline"]
+    UI["Flutter UI<br/>onboarding · Home · Mesh · Activity · Settings<br/>feature screens · simulator"]
     subgraph Native["Kotlin, in a foreground service"]
-      ME["MeshEngine<br/>session, executors, events"]
-      subgraph Core["mesh-core (pure Kotlin, no Android)"]
-        CO["Coordinator<br/>registry · scheduler · failure detector<br/>migration · aggregation"]
+      ME["MeshEngine<br/>session · executors · trust · events"]
+      subgraph Core["mesh-core (pure Kotlin, no Android imports)"]
+        NODE["MeshNode<br/>worker ⇄ coordinator<br/>failover · succession"]
+        CO["Coordinator<br/>registry · scheduler · pipelines<br/>failure detector · migration<br/>aggregation · relay outbox"]
         WO["Worker<br/>handshake · heartbeats · execute"]
         SEC["SecureLink<br/>AES-GCM · replay window"]
+        PL["Plugins<br/>signature · sandbox rules"]
         TR["Transport interface"]
       end
-      EX["Executors<br/>Mandelbrot · HTTPS gateway · ML Kit"]
+      EX["Executors<br/>fractal · ML Kit · Vosk · TTS<br/>sensors · CameraX · HTTPS gateway<br/>WebView WebAssembly"]
+      RR["RelayRadio<br/>SMS · service state · location"]
       NT["NearbyTransport<br/>(Nearby Connections)"]
     end
   end
   UI -- "MethodChannel (commands)" --> ME
   ME -- "EventChannel (state 2 Hz, job events)" --> UI
-  ME --> CO
-  ME --> WO
+  ME --> NODE
+  NODE --> CO
+  NODE --> WO
   CO --> SEC
   WO --> SEC
   SEC --> TR
   TR --> NT
   ME --> EX
+  ME --> RR
+  WO --> PL
   NT -. "Bluetooth / Wi-Fi, encrypted frames" .- Other["Other phones"]
   TR -. "tests + simulator" .-> FN["FakeNetwork<br/>(virtual time)"]
 ```
 
-- **Flutter** draws all the UI and talks to the native engine over one MethodChannel (commands) and two EventChannels
-  (the state snapshot twice a second, and per-task job events).
-- **mesh-core** holds all the mesh logic in pure Kotlin with no Android imports. It's tested on the JVM against a
-  deterministic `FakeNetwork` in virtual time, so a 10-second failover test runs in milliseconds. The same
-  Coordinator/Worker code runs over Nearby on phones, over `FakeNetwork` in tests, and in the in-app simulator.
-- **One coordinator per session** (the phone that starts it) also computes. Workers are any phones that join with the
-  pairing code.
+- **Flutter** draws all the UI and talks to the native engine over one MethodChannel (commands) and EventChannels
+  (a state snapshot twice a second, and per-task job events).
+- **mesh-core** holds all the mesh logic in pure Kotlin with no Android imports. It is tested on the JVM against a
+  deterministic `FakeNetwork` in virtual time, so a 10-second failover test runs in milliseconds. The same code runs over
+  Nearby on phones, over `FakeNetwork` in tests, and in the in-app simulator.
+- **MeshNode** lets every phone switch roles: a worker that finds the coordinator gone and is next in line becomes the
+  coordinator on the same radio link.
 
 ### A job, end to end
 
@@ -91,78 +110,85 @@ flowchart LR
 sequenceDiagram
   participant C as Coordinator
   participant W as Worker
-  W->>C: Nearby connect
+  W->>C: Nearby connect (QR code or typed pairing code)
   C->>W: OFFER (session salt, nonce)
   W->>C: JOIN (nonce + encrypted Hello with capabilities)
   Note over C: wrong code → can't decrypt → "wrong pairing code", disconnect
   C-->>C: user taps Approve (4-digit code shown on both phones)
   C->>W: Welcome
   loop every 1 s
-    W->>C: Heartbeat (capabilities, battery, task kinds)
+    W->>C: Heartbeat (capabilities, battery, task kinds, paused?)
+    C->>W: Roster (line of succession, doubles as the coordinator's heartbeat)
   end
   C->>W: TaskAssign (kind, input bytes)
   W->>C: TaskResult (output, compute ms)
   Note over C: learns W's speed; next tasks go to whoever finishes earliest
-  Note over C,W: W silent 3 s → SUSPECT: copy its task to an idle phone<br/>silent 5 s → DEAD: migrate its remaining tasks
+  Note over C,W: W silent → SUSPECT: copy its task to an idle phone<br/>silent 5 s → DEAD: migrate its remaining tasks
+  Note over W: Coordinator silent 5 s → first in line takes over after a 3 s grace,<br/>others rejoin it, held results are handed over
   C->>W: JobDone → W deletes cached results
 ```
 
-### Security model
+### Security and privacy
 
 | Threat | Control |
 |---|---|
-| Eavesdropping | Every frame is AES-256-GCM encrypted. The link key comes from the pairing code (PBKDF2, **random salt per session**) and both phones' random nonces, so it's **unique per link** |
+| Eavesdropping | Every frame is AES-256-GCM encrypted. The link key comes from the pairing code (PBKDF2, random salt per session) and both phones' random nonces, so it is unique per link |
 | Tampering / forged messages | GCM authentication tag; any flipped byte is rejected |
 | Replay, reflection, cross-link replay | Sequence numbers in the nonce plus a 64-frame replay window per link; a direction byte; per-link keys |
-| Stranger with the code | The coordinator approves each phone, comparing a 4-digit code derived from the link key on both screens |
-| Gateway abuse | Typed requests, two HTTPS hosts, no redirects, 16 KB cap |
-| Malicious or tampered plugin | Signed packages (ECDSA P-256); every phone checks hash, signature and sandbox rules itself (no imports, memory cap) and asks its user, who confirms the publisher fingerprint. Plugins run in the WebView with no network or file access and a 10 s limit per task |
-| Data left on phones | Workers delete results on JobDone and drop all queued work when the coordinator leaves; the app shows what each phone holds |
+| Stranger with the code | The coordinator approves each phone, comparing a 4-digit code derived from the link key on both screens. Removed phones stay banned, even after a failover |
+| Malicious or tampered plugin | Signed packages (ECDSA P-256); every phone checks hash, signature and sandbox rules itself (no imports, memory cap) and asks its user, who confirms the publisher. Runs in the WebView with no network or file access and a time limit |
+| Faces in shared photos | Pixelated on the phone that took them, before anything goes on the radio. If detection fails, nothing is sent |
+| Phone numbers and positions (Relay) | The number goes only to the phone that sends the SMS; it is never broadcast, shown or logged. Positions stay in the group, in memory, for the session |
+| Gateway abuse | Typed requests, allow-listed HTTPS hosts, no redirects, size cap |
+| A phone working against its owner's wishes | Trust controls are checked on the phone itself; the coordinator only sees "paused" and the reason |
+| Data left on phones | Workers delete results on JobDone and drop queued work when the coordinator leaves |
 
-Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-001 to D-021).
 
 ## 4. Results
 
 > **Rule for every number below:** "real" = measured on physical phones; "simulated" = `FakeNetwork` in virtual time
-> (`env=fake`) or the in-app simulator (`env=sim`). Simulated numbers describe the model, not phones.
-> Raw evidence: [`docs/spikes/RESULTS.md`](docs/spikes/RESULTS.md).
+> (`env=fake`) or the in-app simulator (`env=sim`). Simulated numbers describe the model, not phones. Raw evidence and
+> methods: [`docs/spikes/RESULTS.md`](docs/spikes/RESULTS.md).
 
-### Real phones (Pixel 8 · Galaxy M04 · Galaxy A31), final app, 1 Dec 2026
+### Real phones (Pixel 8 · Galaxy M04 · Galaxy A31)
 
-Release build. The Pixel 8 stayed on wireless adb throughout (a condition worth knowing: it destabilised Nearby in an early
-spike run, though not in these). The A31's Wi-Fi signal was weak (−92 dBm). Medians of 3 runs unless noted.
+**Conditions:** release builds. The Pixel 8 was on wireless adb in every run (the A31 too on 4 Dec). The A31's Wi-Fi signal
+was weak (−92 dBm) on 1 Dec. Medians of 3 runs unless noted.
 
-| Use case | Fastest phone alone (Pixel 8) | Mesh of 3 (Pixel coordinates) | Speed-up |
+| Use case (1 Dec) | Fastest phone alone (Pixel 8) | Mesh of 3 (Pixel coordinates) | Speed-up |
 |---|---|---|---|
 | **Photo analysis**, 14 photos, on-device ML Kit | 3.6 s | **1.9 s** | **1.92×** |
 | **Fractal**, Benchmark detail (64 tiles × 60k iterations) | 8.0 s | **6.4 s** | **1.26×** (best run 1.48×) |
 | Same fractal vs a budget phone alone | M04 22.1 s · A31 21.0 s (1 run each) | 6.4 s | **3.5×** / **3.3×** |
 | Fractal, light detail (144 tiles × 1.5k iterations) | 0.5 s | 1.6 s (M04 coordinating) | **0.34×: about 3× slower** |
 
-- **Failure handling:** the A31 was switched to airplane mode during a photo job. All 14 photos were still analysed
-  correctly, in 3.7 s. Its photos were copied to healthy phones when it went quiet (3 s), so the job finished **before** it
-  was declared dead (5.1 s after it was last heard). It rejoined on its own when airplane mode went off.
-- **Shared internet:** with the coordinator and the A31 offline, every weather request went through the Pixel
-  (4 cities in 0.73 s median; 5 internet checks in 0.50 s). Only the Pixel advertised `fetch`, so no request went elsewhere.
-- **Security on real Nearby:** a wrong pairing code was rejected 0.43 s after connecting; approval showed the same 4-digit
-  code on both phones; key derivation took 84–123 ms on the budget phones.
-- **The honest lesson:** offloading pays only when each task carries enough work. Light fractal tiles take milliseconds to
-  compute but 100+ ms to cross the radio, so the mesh was slower; photos (~300 ms of ML each) and heavy tiles win. The
-  simulated sweep below predicts the same.
+- **Kill the coordinator (4 Dec, 2 runs):** the Pixel was coordinating and was taken off the mesh. Both times the A31
+  took over and the M04 rejoined it with no approval tap, **5.8 s and 6.9 s** after it noticed the coordinator was gone.
+- **A worker dies mid-job (1 Dec):** the A31 was switched to airplane mode during a photo job. All 14 photos were still
+  analysed correctly, in 3.7 s. Its photos had been copied to healthy phones when it went quiet, so the job finished
+  **before** it was declared dead (5.1 s after it was last heard).
+- **Plugins (4 Dec):** a WebAssembly tile took 23 ms (M04) and 15 ms (A31) in the WebView, against 17 ms and 16 ms for
+  built-in Kotlin, with byte-identical output. A never-ending plugin was stopped after 2.0 s and the app survived.
+- **Shared internet (1 Dec):** with the coordinator and the A31 offline, every weather request went through the Pixel
+  (4 cities in 0.73 s median).
+- **Security on real Nearby (1 Dec):** a wrong pairing code was rejected 0.43 s after connecting; approval showed the same
+  4-digit code on both phones.
+- **The honest lesson:** offloading pays only when each task carries enough work. Light fractal tiles take milliseconds
+  to compute but 100+ ms to cross the radio, so the mesh was slower; photos (~300 ms of ML each) and heavy tiles win.
+  The simulated sweep below predicts the same.
 
-From the spike (first engine, before the scheduling and security work): link round trip p50/p95 A31 96/331 ms,
-Pixel 8 168/1467 ms; 1 MB throughput 1374 kB/s (A31), 513 kB/s (Pixel); 10-minute soak 0/466 pings lost; heartbeat detection
-5.0 s vs ~48 s for Nearby's own disconnect.
+**Not yet measured on real phones:** live interpreter (the self-test works; live speech fails, open bug), photo triage
+with a real face, sensing and synced capture, Relay with real SMS, QR join after the scanner fix, RTT/throughput and the
+10-minute soak on the final app.
 
-Not yet run on the final app: RTT/throughput and the 10-minute soak.
+### Simulated (`env=fake` / `env=sim`)
 
-### Simulated (`env=fake`)
-
-**Scheduling fix** (fast phone + a 4× slower phone, 500 kB/s links; fastest phone alone = 9600 ms):
+**Scheduling** (fast phone + a 4× slower phone, 500 kB/s links; fastest phone alone = 9600 ms):
 
 | Setup | Time |
 |---|---|
-| Old equal scheduling (reproduces the spike's slowdown) | 9817 ms (slower than alone) |
+| Old equal scheduling (reproduces the spike's real slowdown) | 9817 ms (slower than alone) |
 | Speed-aware + tail re-execution | 8230 ms |
 | …and the coordinator computes too | 5006 ms (**1.92×**) |
 
@@ -176,25 +202,34 @@ Not yet run on the final app: RTT/throughput and the 10-minute soak.
 | Balanced (32 KB in, 200 ms) | 3.8× | 5.0× | 4.8× |
 | Data-heavy (64 KB in, 100 ms) | 2.0× | 1.8× | 1.6× |
 
-What this shows: in a star, every task input leaves through the coordinator's single radio. Work that is heavy on
-compute and light on data (fractal tiles, ML on downscaled photos) keeps scaling. Work that ships a lot of data per unit of
-compute stops at the radio's limit. **Losing 2 of 8 phones mid-job** still gives the correct result, in 6.3 s instead of 5.0 s.
-Regenerate the chart with `./gradlew :mesh-core:test --tests "*ScalabilityTest*"` and then `python tools/scalability_chart.py`.
+In a star, every task input leaves through the coordinator's single radio. Work that is heavy on compute and light on
+data keeps scaling; work that ships a lot of data per unit of compute stops at the radio's limit. **Losing 2 of 8 phones
+mid-job** still gives the correct result, in 6.3 s instead of 5.0 s.
+
+**Failover** (`env=fake`, 3 workers): coordinator killed → new coordinator with every phone back in **8.2 s** (5 s detection
++ 3 s grace + rejoin). A 24-tile job killed at 12/24 finished correctly, and the survivors computed exactly 24 tiles.
+
+**Relay** (`env=fake`): a check-in from a phone with no signal went out via the only phone with signal, with handover
+when that phone lost signal or vanished. **Simulator** (`env=sim`): an SOS waited while no phone had signal and went out
+as soon as one did.
 
 **Security** (`SecurityTest`): nothing readable on the air during a job; any flipped byte rejected; every replayed or
-reflected frame rejected; a wrong code is told once and stops retrying; a jittery phone that the old detector falsely
-declared dead is kept, while a real death is still caught (5 s on a steady link, at most 10 s on a jittery one).
+reflected frame rejected; a wrong code is told once and stops retrying; a jittery phone that a fixed detector would falsely
+declare dead is kept, while a real death is still caught.
+
+**Tests:** 136 engine tests (JVM) and 62 Dart tests, all passing.
 
 ## 5. Build and run
 
 **You need:** Windows, macOS or Linux; Flutter stable (built with 3.44.5); JDK 21 (Android Studio's bundled JBR works);
-Android SDK 36; **2–4 Android 8+ phones with Google Play services** for the real mesh (an emulator is fine for the simulator).
+Android SDK 36; **2–4 Android 8+ phones with Google Play services** for a real mesh (an emulator is fine for the simulator).
+For Relay: at least one phone with a SIM that can send SMS (normal SMS charges apply).
 
 ```bash
 # Engine tests (pure JVM, no device). Set JAVA_HOME to a JDK 21 first.
 ./gradlew :mesh-core:test
 
-# Offline speech models for the live interpreter (once; ~80 MB, not committed)
+# Offline speech models for the live interpreter (once; ~86 MB, not committed)
 python tools/fetch_models.py
 
 # WebAssembly plugins bundled in the app (compiled from plugins/*/plugin.wat; not committed)
@@ -203,46 +238,69 @@ python tools/fetch_models.py
 # App
 cd app
 flutter analyze && flutter test
-flutter build apk --release --split-per-abi   # one APK per CPU type, ~150 MB each
+flutter build apk --release --split-per-abi   # one APK per CPU type, ~150–165 MB each
 ```
 
 Install on every phone with `powershell -File tools/install_all.ps1` (it picks each phone's APK; most phones need
-`app-arm64-v8a-release.apk`), then:
+`app-arm64-v8a-release.apk`). Then:
 
-1. On every phone: open **DeviceMesh**, grant the Nearby permissions, and turn on Bluetooth and Wi-Fi (and Location on Android 12 and older).
-2. On one phone: keep the random pairing code and tap **Start a mesh (coordinator)**.
-3. On the others: type the coordinator's code and tap **Join a mesh (worker)**.
+1. On every phone: open **PhoneNix**, go through the three welcome steps (permissions, Bluetooth, Wi-Fi, a name).
+2. On one phone: tap **Start a mesh**. Its Mesh tab shows a QR code and the pairing code.
+3. On the others: tap **Scan QR** (or **Enter code**).
 4. On the coordinator: check that the 4-digit code matches each phone, then tap **Approve**.
-5. Pick a use case. To see failure handling, switch a worker to airplane mode mid-job.
+5. Pick something from Home. To see failure handling, switch any phone (even the coordinator) to airplane mode mid-job.
 
 No phones? Tap **Try the simulator** on a single device or emulator.
 
-**Measuring:** `powershell -File tools/collect_logs.ps1` pulls the `BENCH` log lines from every phone and summarises them
-(`tools/bench_summary.py`). Turn wireless adb **off** on any phone being measured: it destabilised Nearby in the spike.
+**Measuring:** `powershell -File tools/collect_logs.ps1` pulls the `BENCH` log lines from every phone and summarises
+them (`tools/bench_summary.py`). Note whether any phone is on wireless adb: in the spike it once destabilised Nearby.
+
+**Launcher icon:** `python tools/make_icon.py` renders every icon size from the same geometry as the in-app logo.
 
 ## 6. Limitations and next steps
 
-- **One coordinator, no re-election.** If the coordinator leaves, workers drop their work and wait; the job is lost. Next step: hand coordination to the most capable remaining phone.
-- **Only the coordinator submits jobs.** A worker can't ask for weather itself yet.
-- **Star topology bottleneck.** All task data goes through the coordinator's radio (see the scalability chart). Next step: make the scheduler cost-aware, keeping data-heavy tasks local when shipping them costs more than computing.
-- **Battery isn't used in scheduling yet.** It's reported in every heartbeat but not weighed.
-- **Short pairing codes can be brute-forced offline** by someone who records a join. A password-authenticated key exchange (e.g. SPAKE2) would fix it; approval limits the damage today.
+- **Split brain.** If the mesh is split for longer than the 3 s grace period, each side gets its own coordinator, and they
+  don't merge back. A job started *on* the coordinator dies with it (the phone that starts a job holds it), so start
+  jobs on a worker when you plan to kill the coordinator.
+- **Star topology bottleneck.** All task data goes through the coordinator's radio (see the scalability chart). Next step:
+  a cost-aware scheduler that keeps data-heavy tasks local when shipping them costs more than computing.
+- **One job at a time.** While a stream (the interpreter) is open, other jobs wait. Relay messages have their own outbox
+  and don't wait.
+- **Relay is at-least-once.** A phone that sends an SMS and vanishes before confirming may cause a second SMS, which is
+  better than a lost SOS. "Sent" means handed to the network, not delivered.
+- **Live interpreter on real phones** fails in both directions (open bug; the synthetic self-test passes). Small offline
+  models also limit accuracy (Vosk publishes ~21–25 % word error for small Hindi).
+- **Short pairing codes can be brute-forced offline** by someone who records a join. A password-authenticated key
+  exchange (e.g. SPAKE2) would fix it; approval limits the damage today.
 - **Tested on 3 phones.** Larger meshes are simulated only. Simulator phones share one CPU, so their timings are illustrative.
-- **Android only**, and needs Google Play services (Nearby). The universal APK is large (~108 MB) because ML Kit's models are bundled for offline use.
-- Results live in memory on the coordinator; nothing is persisted.
+- **Android only**, needs Google Play services (Nearby), and the APKs are large (~150–165 MB per CPU type) because the
+  speech and ML models are bundled for offline use.
+- Results live in memory; nothing is persisted after a session.
 
 ## 7. Third-party technology and AI disclosure
 
-Every library, API, model and service is listed with version, purpose and license in
-[`docs/AI_DISCLOSURE.md`](docs/AI_DISCLOSURE.md). Main ones: Flutter, Kotlin + coroutines, Google Nearby Connections,
-ML Kit (on-device image labelling and text recognition), Open-Meteo (weather data, CC BY 4.0), the JDK's `javax.crypto`.
-AI-assisted development (Claude Code) was used and is disclosed there. All code was written during the hackathon.
+Every library, API, model, font and service is listed with version, purpose and license in
+[`docs/AI_DISCLOSURE.md`](docs/AI_DISCLOSURE.md). The main ones are:
+- Flutter;
+- Kotlin + coroutines;
+- Google Nearby Connections;
+- ML Kit (image labelling, text recognition, face detection, translation, barcode scanning);
+- Vosk with its small Hindi and English models;
+- Chicory and the Android WebView (WebAssembly);
+- CameraX;
+- Open-Meteo (CC BY 4.0);
+- the Manrope and Roboto Mono fonts (SIL OFL).
+
+AI-assisted development (Claude Code) was used and is disclosed there. All code was written during the hackathon
+(from 1 Dec 2026).
 
 ## Repository layout
 
 ```
-mesh-core/   pure Kotlin mesh engine + JVM tests (transport, protocol, security, coordinator, worker, jobs)
+mesh-core/   pure Kotlin mesh engine + JVM tests (transport, protocol, security, coordinator, worker, failover,
+             pipelines, plugins, trust, relay)
 app/         Flutter app; native engine glue in app/android/app/src/main/kotlin/dev/snh26/devicemesh
-tools/       adb helpers, log collection, benchmark summary, scalability chart
-docs/        decisions, results (measured + simulated), plan, disclosure, submission checklist
+plugins/     WebAssembly plugin sources (.wat)
+tools/       adb helpers, log collection, benchmark summary, scalability chart, icon renderer
+docs/        decisions, results (measured + simulated), plan, phone test script, disclosure, submission checklist
 ```

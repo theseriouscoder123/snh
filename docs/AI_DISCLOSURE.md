@@ -7,6 +7,7 @@ Add a row **the moment** something is introduced.
 | Tool | How it was used |
 |---|---|
 | Claude Code (Anthropic) | Code generation, test writing, debugging help, documentation drafts. All code reviewed and understood by the participant. |
+| AI image generation (Google Gemini / OpenAI ChatGPT) | Concept sketches for the PhoneNix logo (4 Dec). Used as a reference only: the shipped logo is redrawn as coordinates in `tools/make_icon.py` and rendered by code; no generated image is in the repo or the app. |
 
 ## Libraries, SDKs, APIs, models, datasets
 | Name | Version | Purpose | License | Module |
@@ -42,9 +43,11 @@ Add a row **the moment** something is introduced.
 | Google ML Kit Barcode Scanning (bundled model, via mobile_scanner) | 17.3.0 | On-device QR decoding, offline | ML Kit Terms of Service (free) | app |
 | Manrope (font) | static TTFs, googlefonts/manrope | UI typeface, bundled for offline use | SIL OFL 1.1 | app |
 | Roboto Mono (font) | static TTFs, googlefonts/RobotoMono | Numbers, codes and timings | SIL OFL 1.1 | app |
+| Pillow (Python imaging) | 12.0.0 | Renders the launcher icon PNGs and `docs/logo.png` from `tools/make_icon.py` (developer tool, not shipped; output committed) | MIT-CMU (HPND) | tools |
 | Android SmsManager, TelephonyManager, LocationManager (platform components) | per phone | Feature #10 (Relay): send check-ins / SOS as SMS from the phone with signal, watch mobile service state, add the position | Platform component | app |
 | Android Keystore (platform component) | per phone | Feature #5: holds each phone's plugin publisher key (ECDSA P-256), which never leaves the phone | Platform component | app |
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |
+| Android MediaStore, ExifInterface (platform APIs) | Android 10+ / 8+ | Document scanner: turns the photo upright (EXIF) and saves scans to Pictures/PhoneNix; activity export to Downloads/PhoneNix (no storage permission) | Platform API | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |
 

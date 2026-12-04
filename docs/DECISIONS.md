@@ -4,6 +4,68 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-023 — After the 4 Dec phone check: close mesh, approval switch, permissions when needed, Document scanner plugin
+**Date:** 4 Dec 2026 (fixes and refinements from the participant's own check on the Pixel; Document scanner is a new
+plugin for feature #5, not a new feature)
+**Decision:**
+- **Close the mesh for everyone.** Leaving as coordinator now offers two choices: *leave, the mesh carries on* (failover,
+  as before) or *close the mesh for everyone*. Closing sends a signed `closed` message to every phone; a worker that gets
+  it stops, deletes what it holds, cancels running tasks and **does not take over** (it would otherwise, because losing
+  the coordinator is exactly what failover is for). Tests: `MeshControlTest` (close vs. the control case of a plain loss).
+- **Approval can be switched mid-session** from the Mesh tab. Turning it **off** is confirmed and **lets in the phones
+  already waiting** (otherwise they would wait for an approval that can no longer come). The setting travels in the
+  roster, so a phone that takes over keeps it.
+- **Permissions only when needed.** Onboarding asks only for what the mesh cannot work without (Nearby devices; on
+  Android 12 and older that includes location) and recommends notifications, each with its own Allow button, so a prompt
+  never asks for more than the row the user tapped. Microphone and camera are asked the first time a feature needs them
+  (interpreter, room snapshot, taking a photo); SMS and location stay with Relay. Settings has a *Permissions* list with
+  per-item buttons, and a permission refused for good (Android stops prompting) shows *Settings* instead of *Allow*.
+- **Document scanner, the flagship plugin.** The Julia set showed the mechanics but not why a plugin matters. The new
+  plugin turns a photo of a page (a handwritten list, a notice, a form) into a black-and-white scan with shadows and uneven
+  light removed: something the app cannot do by itself, useful offline, and visibly split across phones (the page is cut
+  into strips, ~3 per phone with the plugin; each strip appears in its phone's colour). Method: adaptive threshold
+  (pixel vs. the mean of its 25 × 25 neighbourhood, via an integral image), integer maths only, so the WebView, Chicory and
+  the Kotlin reference agree byte for byte. Strips carry 12 rows of padding, so the assembled page equals the page done
+  in one piece (tested). No imports, 712 bytes.
+- **Multi-page mode and an honest baseline** (added the same evening, after asking "is this a good use of the mesh?").
+  One page is little work: on real phones the radio round trips (100+ ms each) can cost more than splitting saves, so
+  one page across three phones may well be *slower* than one phone. So: with several pages (up to 20) each task is a
+  whole page and each phone cleans whole pages, which is real parallel work (a register, a stack of forms). One page
+  is still split into strips, as the visual demo. A **This phone only** switch runs the same tasks one after another
+  on this phone through the same plugin runtime, with no radio, and *Scan the same pages…* repeats a run the other way.
+  Both log `BENCH docscan_ms where=mesh|this_phone pages=… megapixels=…`, and we report whichever way it comes out.
+- **Activity export:** CSV (spreadsheet) or text report into Downloads/PhoneNix (MediaStore, no permission), or through the
+  share sheet. Contains the timeline, jobs and tasks run on this phone, never task data.
+- Small fixes: the name field no longer refills itself after being cleared, and an empty name blocks *Get started* and
+  *Save*; a theme toggle on the start screen and the Home tab.
+**Why:** every item came from using the app on a real phone. The close message and the approval switch are security
+controls the problem statement asks for; asking for permissions in context is the Android guideline and better UX.
+**Gave up:** a perspective correction / page-edge detection step in the scanner (more code to explain; the photo is used
+as taken).
+
+---
+
+## D-022 — App name "PhoneNix", a phoenix-mesh icon, restrained motion
+**Date:** 4 Dec 2026 (polish, no new features)
+**Decision:**
+- The app is called **PhoneNix** (phone + phoenix: kill the coordinator and the mesh rises again, Demo B). Capital N so
+  it reads as "Phone" and not as a misspelt "Phoenix". Only the display name changed (launcher label, in-app brand,
+  README, notification); the package id `dev.snh26.devicemesh`, code names and the problem statement name stay.
+- **Icon = in-app logo:** a phoenix rising, drawn as a mesh (nodes = phones), with a crest, beak and flame tail, orange
+  on graphite. The participant made concept sketches with AI image generators; they were redrawn by hand as coordinates
+  (no generated pixels are used). One geometry in `tools/make_icon.py` renders every launcher size (legacy, adaptive with
+  a monochrome layer for themed icons, splash) and generates `ui/logo_geometry.dart`, which the app paints from. The
+  join QR code carries the logo in its centre (error correction H, logo ~5 % of the area; decoded fine at 30 % scale).
+- **Motion, kept small:** the logo draws itself once on the welcome and start screens; their parts fade in staggered;
+  tabs fade through (220 ms); the busy strip slides open instead of jumping; the QR scanner has corner brackets, a sweeping
+  scan line, a red flash for a wrong code and a green tick before it closes. Everything is off when Android's "remove
+  animations" setting is on.
+**Why:** judges see the icon, the first screen and the scan in the first seconds of the video. Motion only where it
+explains something (what is loading, that a scan worked, which tab you are on), not decoration.
+**Gave up:** a lottie/rive animation library (another dependency to disclose and explain, for little gain).
+
+---
+
 ## D-021 — Relay ("one bar of signal"): an outbox on the coordinator, real SMS from whichever phone has signal
 **Date:** 4 Dec 2026 (feature #10, the last feature: after it, only testing, recording and polish)
 **Decision:**
