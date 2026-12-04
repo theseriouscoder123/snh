@@ -1,6 +1,7 @@
 import 'package:devicemesh/engine/mesh_engine.dart';
 import 'package:devicemesh/engine/models.dart';
 import 'package:devicemesh/screens/diagnostics_screen.dart';
+import 'package:devicemesh/screens/docscan_screen.dart';
 import 'package:devicemesh/screens/fractal_screen.dart';
 import 'package:devicemesh/screens/gateway_screen.dart';
 import 'package:devicemesh/screens/interpreter_screen.dart';
@@ -175,6 +176,7 @@ void main() {
         final engine = MeshEngine();
         final pages = <String, Widget>{
           'fractal': FractalScreen(engine: engine, simulated: true),
+          'docscan': DocScanScreen(engine: engine, simulated: true),
           'interpreter': InterpreterScreen(engine: engine),
           'photo': PhotoScreen(engine: engine),
           'gateway': GatewayScreen(engine: engine),

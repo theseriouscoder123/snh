@@ -106,6 +106,11 @@ class MainActivity : FlutterActivity() {
                 "stop" -> { MeshEngine.stop(); result.success(null) }
                 "closeMesh" -> { MeshEngine.closeMesh { result.success(null) } }
                 "setRequireApproval" -> { MeshEngine.setRequireApproval(call.argument<Boolean>("on")!!); result.success(null) }
+                "docScanJob" -> {
+                    MeshEngine.docScanJob(call.argument("paths")!!, call.argument<Boolean>("thisPhoneOnly") ?: false)
+                    result.success(null)
+                }
+                "saveScan" -> { result.success(MeshEngine.saveScan(call.argument("path")!!)) }
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
                 // UI preferences (theme, onboarding done, device name): plain key/value, kept across launches.
                 "getUiPrefs" -> {

@@ -83,6 +83,15 @@ class MeshEngine {
   /// Coordinator: turn join approval on or off mid-session (off also admits the phones waiting now).
   Future<void> setRequireApproval(bool on) => _methods.invokeMethod('setRequireApproval', {'on': on});
 
+  /// Feature #5's "Document scanner" plugin: scan the photos at [paths] across the phones that have the plugin (one
+  /// page: split into strips; several: one page per task). [thisPhoneOnly]: the same scan on this phone alone, the
+  /// baseline to compare with.
+  Future<void> docScanJob(List<String> paths, {bool thisPhoneOnly = false}) =>
+      _methods.invokeMethod('docScanJob', {'paths': paths, 'thisPhoneOnly': thisPhoneOnly});
+
+  /// Copies a finished scan to Pictures/PhoneNix. Returns null when saved, otherwise the reason.
+  Future<String?> saveScan(String path) => _methods.invokeMethod<String>('saveScan', {'path': path});
+
   /// Coordinator: let a waiting phone in, or turn it away.
   Future<void> approve(String id) => _methods.invokeMethod('approve', {'id': id});
   Future<void> deny(String id) => _methods.invokeMethod('deny', {'id': id});

@@ -5,6 +5,7 @@ import '../../engine/models.dart';
 import '../../ui/components.dart';
 import '../../widgets/common.dart';
 import '../../widgets/mesh_view.dart';
+import '../docscan_screen.dart';
 import '../fractal_screen.dart';
 import '../gateway_screen.dart';
 import '../interpreter_screen.dart';
@@ -156,6 +157,7 @@ class HomeTab extends StatelessWidget {
           open: () => GatewayScreen(engine: engine, simulated: state.simulated),
         ),
         _relayTile(enabled: true),
+        _docScanTile(idle: idle, busyText: busyText),
         UseCaseTile(
           icon: Icons.extension_rounded,
           title: 'Plugins',
@@ -202,6 +204,7 @@ class HomeTab extends StatelessWidget {
           open: () => FractalScreen(engine: engine),
         ),
         _relayTile(enabled: active),
+        _docScanTile(idle: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
         UseCaseTile(
           icon: Icons.extension_rounded,
           title: 'Plugins',
@@ -215,6 +218,25 @@ class HomeTab extends StatelessWidget {
       const SectionHeader('This phone offers', top: 16),
       AbilitiesCard(state, engine),
     ];
+  }
+}
+
+/// Document scanner (feature #5's flagship plugin): opens the scanner once the plugin is installed here, otherwise
+/// Plugins, where it is installed.
+extension on HomeTab {
+  Widget _docScanTile({required bool idle, required String busyText}) {
+    final installed = state.plugins.any((p) => p.kind == DocScanScreen.kind);
+    final phones = state.workers.where((w) => w.status == WorkerStatus.alive && w.kinds.contains(DocScanScreen.kind)).length;
+    return UseCaseTile(
+      icon: Icons.document_scanner_rounded,
+      title: 'Document scanner',
+      art: Art.photos,
+      subtitle: 'A plugin: photo of a page to a clean scan.',
+      status: !installed ? 'Install the plugin first' : (!idle ? busyText : (phones > 0 ? '${plural(phones, 'phone')} with the plugin' : 'Ready')),
+      tone: !installed ? Tone.neutral : (idle ? Tone.success : Tone.neutral),
+      enabled: !installed || idle,
+      open: () => installed ? DocScanScreen(engine: engine, simulated: state.simulated) : PluginsScreen(engine: engine, initial: state),
+    );
   }
 }
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../ui/components.dart';
+import 'docscan_screen.dart';
 import 'fractal_screen.dart';
 import 'tabs/activity_tab.dart';
 import '../ui/illustrations.dart';
@@ -252,8 +253,10 @@ class _InstalledTile extends StatelessWidget {
               onPressed: connected && idle
                   ? () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            FractalScreen(engine: engine, simulated: simulated, kind: p.kind, title: p.name),
+                        // The document scanner has its own screen; the other catalog plugins draw fractal tiles.
+                        builder: (_) => p.kind == DocScanScreen.kind
+                            ? DocScanScreen(engine: engine, simulated: simulated)
+                            : FractalScreen(engine: engine, simulated: simulated, kind: p.kind, title: p.name),
                       ),
                     )
                   : null,

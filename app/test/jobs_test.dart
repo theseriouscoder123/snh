@@ -150,4 +150,23 @@ void main() {
     final report = JobEvent.fromMap({'type': 'triage', 'jobId': 'p1', 'report': 'Photo triage: 1 photo'}) as TriageReport;
     expect(report.report, 'Photo triage: 1 photo');
   });
+
+  test('parses document scanner events: pages, split mode, where it ran', () {
+    final prep = JobEvent.fromMap({
+      'type': 'docscan_prepared', 'jobId': 'd1', 'mode': 'pages', 'thisPhoneOnly': true,
+      'pages': [
+        {'preview': '/c/p0.png', 'width': 1200, 'height': 1600},
+        {'preview': '/c/p1.png', 'width': 900, 'height': 1200},
+      ],
+    }) as DocScanPrepared;
+    expect(prep.splitIntoStrips, isFalse);
+    expect(prep.thisPhoneOnly, isTrue);
+    expect(prep.pages.map((p) => p.width), [1200, 900]);
+    final done = JobEvent.fromMap({
+      'type': 'docscan', 'jobId': 'd1', 'paths': ['/c/s1.png', '/c/s2.png'], 'kb': 51, 'ms': 1830,
+      'thisPhoneOnly': false, 'phones': 3,
+    }) as DocScanFinished;
+    expect((done.paths.length, done.ms, done.phones, done.thisPhoneOnly), (2, 1830, 3, false));
+    expect(grayRgba(Uint8List.fromList([0, 255])), [0, 0, 0, 255, 255, 255, 255, 255]);
+  });
 }

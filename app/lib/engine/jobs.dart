@@ -45,6 +45,25 @@ sealed class JobEvent {
         ]);
       case 'triage':
         return TriageReport(jobId, m['report'] as String? ?? '');
+      case 'docscan_prepared':
+        return DocScanPrepared(
+          jobId,
+          splitIntoStrips: m['mode'] == 'strips',
+          thisPhoneOnly: m['thisPhoneOnly'] as bool? ?? false,
+          pages: [
+            for (final p in ((m['pages'] as List?) ?? const []).cast<Map>())
+              (preview: p['preview'] as String, width: p['width'] as int, height: p['height'] as int),
+          ],
+        );
+      case 'docscan':
+        return DocScanFinished(
+          jobId,
+          paths: [for (final p in (m['paths'] as List? ?? const [])) p as String],
+          kb: (m['kb'] as num?)?.toInt() ?? 0,
+          ms: (m['ms'] as num?)?.toInt() ?? 0,
+          thisPhoneOnly: m['thisPhoneOnly'] as bool? ?? false,
+          phones: (m['phones'] as num?)?.toInt() ?? 1,
+        );
     }
     return null;
   }
@@ -376,6 +395,45 @@ class PhotosPrepared extends JobEvent {
   final List<(String path, int faces)> photos;
 }
 
+/// Document scanner (feature #5's flagship plugin): the photos as the phones will see them (upright, grey, scaled),
+/// sent before the job starts so the screen can show the pages while the results come back.
+class DocScanPrepared extends JobEvent {
+  const DocScanPrepared(super.jobId, {required this.pages, required this.splitIntoStrips, required this.thisPhoneOnly});
+  final List<({String preview, int width, int height})> pages;
+
+  /// One page cut into strips (task n = strip n); otherwise one whole page per task (task n = page n).
+  final bool splitIntoStrips;
+
+  /// The baseline run: every task on this phone, one after another, no radio.
+  final bool thisPhoneOnly;
+}
+
+/// Document scanner: the finished black-and-white pages as PNGs in the app's cache.
+class DocScanFinished extends JobEvent {
+  const DocScanFinished(super.jobId,
+      {required this.paths, required this.kb, required this.ms, required this.thisPhoneOnly, required this.phones});
+  final List<String> paths;
+  final int kb;
+  final int ms;
+  final bool thisPhoneOnly;
+
+  /// Phones that had the plugin when the job started (1 for a this-phone-only run).
+  final int phones;
+}
+
+/// Grey pixels (one byte each) as RGBA, for decodeImageFromPixels.
+Uint8List grayRgba(Uint8List gray) {
+  final out = Uint8List(gray.length * 4);
+  for (var i = 0; i < gray.length; i++) {
+    final v = gray[i];
+    out[i * 4] = v;
+    out[i * 4 + 1] = v;
+    out[i * 4 + 2] = v;
+    out[i * 4 + 3] = 255;
+  }
+  return out;
+}
+
 /// Feature #4: the plain-text triage report for the whole batch, ready to send.
 class TriageReport extends JobEvent {
   const TriageReport(super.jobId, this.report);
@@ -468,6 +526,8 @@ class JobHistory extends ChangeNotifier {
       case SensingResult():
       case PhotosPrepared():
       case TriageReport():
+      case DocScanPrepared():
+      case DocScanFinished():
         return; // too frequent / shown on their own screens
     }
     notifyListeners();

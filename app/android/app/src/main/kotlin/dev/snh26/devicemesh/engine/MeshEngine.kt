@@ -24,6 +24,7 @@ import dev.snh26.mesh.job.Interpreter
 import dev.snh26.mesh.job.Sensing
 import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.FractalTile
+import dev.snh26.mesh.job.DocScan
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.GatewayRequest
 import dev.snh26.mesh.job.Mandelbrot
@@ -99,6 +100,8 @@ object MeshEngine {
     @Volatile var jobSink: ((Map<String, Any?>) -> Unit)? = null
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var fractalTiles: List<FractalTile> = emptyList()
+    /** The document scan in progress (to place each finished strip or page on the screen). */
+    private var docScan: DocScanRun? = null
     @Volatile private var busy: String? = null
     private val logLines = ArrayDeque<String>()
 
@@ -669,6 +672,102 @@ object MeshEngine {
         runUseCase(if (kind == TaskKinds.MANDELBROT) "Fractal" else "Plugin job", job, mapOf("width" to width, "height" to height)) { _, _ -> }
     }
 
+    /**
+     * Feature #5's flagship plugin: photos of pages become black-and-white scans.
+     * - One page, on the mesh: cut into strips (about three per phone with the plugin) so every phone cleans part of
+     *   it. Nice to watch, but a page is little work, so the radio can cost more than the split saves.
+     * - Several pages, on the mesh: one whole page per task, so each phone cleans whole pages (real parallel work).
+     * - [thisPhoneOnly]: the same whole-page tasks run one after another on this phone, through the same plugin
+     *   runtime, with no radio: the baseline for "is the mesh faster?" (BENCH docscan_ms where=this_phone vs mesh).
+     */
+    fun docScanJob(paths: List<String>, thisPhoneOnly: Boolean) {
+        if (busy != null || paths.isEmpty()) return
+        busy = if (thisPhoneOnly) "Document scan (this phone)" else "Document scan"
+        scope.launch {
+            val t0 = clock()
+            val pages = try {
+                withContext(Dispatchers.IO) { paths.map { PageImage.loadGray(it) } }
+            } catch (e: Exception) {
+                log("MESH docscan_load_failed error=${e.javaClass.simpleName}")
+                emit(mapOf("type" to "error", "jobId" to "docscan", "message" to "Couldn't read one of the pictures"))
+                busy = null
+                return@launch
+            }.map { DocScan.Page(it.pixels, it.width, it.height) }
+            val dir = java.io.File(app.cacheDir, "docscan").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+            val stamp = clock()
+            val previews = withContext(Dispatchers.IO) {
+                pages.mapIndexed { i, p -> PageImage.savePng(p.gray, p.width, p.height, java.io.File(dir, "page-$stamp-$i.png")).path }
+            }
+            val phones = coordinator?.snapshot()?.count { it.status == NodeStatus.ALIVE && DocScan.KIND in it.caps.kinds } ?: 4
+            val stripMode = pages.size == 1 && !thisPhoneOnly
+            val strips = if (stripMode) DocScan.strips(pages[0].height, (phones * 3).coerceIn(3, 24)) else emptyList()
+            val id = "docscan-$stamp"
+            docScan = DocScanRun(id, pages, strips)
+            val where = if (thisPhoneOnly) "this_phone" else "mesh"
+            log("MESH docscan_prepared pages=${pages.size} strips=${strips.size} where=$where prepare_ms=${clock() - t0}")
+            emit(mapOf("type" to "docscan_prepared", "jobId" to id, "mode" to if (stripMode) "strips" else "pages",
+                "thisPhoneOnly" to thisPhoneOnly,
+                "pages" to pages.indices.map { i -> mapOf("preview" to previews[i], "width" to pages[i].width, "height" to pages[i].height) }))
+            val job = if (stripMode) DocScan.job(id, pages[0].gray, pages[0].width, pages[0].height, strips.size)
+                else DocScan.pagesJob(id, pages)
+            val finish: (List<ByteArray>, Long, Int) -> Unit = { results, ms, usedPhones ->
+                val outputs = if (stripMode) listOf(DocScan.assemble(results)) else results
+                val files = outputs.mapIndexed { i, out ->
+                    PageImage.savePng(out, pages[i].width, pages[i].height, java.io.File(dir, "PhoneNix-scan-$stamp-${i + 1}.png"))
+                }
+                val px = pages.sumOf { it.width.toLong() * it.height }
+                bench("docscan_ms", ms, "where=$where pages=${pages.size} megapixels=${"%.2f".format(px / 1e6)} " +
+                    "tasks=${job.inputs.size} split=${if (stripMode) "strips" else "pages"} phones=$usedPhones")
+                emit(mapOf("type" to "docscan", "jobId" to id, "paths" to files.map { it.path },
+                    "kb" to files.sumOf { it.length() } / 1024, "ms" to ms, "thisPhoneOnly" to thisPhoneOnly, "phones" to usedPhones))
+            }
+            busy = null // runUseCase / the local loop set it again for the job itself
+            if (thisPhoneOnly) runHere(job, finish)
+            else runUseCase("Document scan", job, emptyMap()) { results, ms -> finish(results, ms, phones) }
+        }
+    }
+
+    /** One document scan in progress: which pages, and the strips when one page is split (to place each result). */
+    private class DocScanRun(val id: String, val pages: List<DocScan.Page>, val strips: List<DocScan.Strip>)
+
+    /**
+     * The "one phone" baseline: runs [job]'s tasks one after another on this phone with its installed plugin, no
+     * radio. Emits the same start / task / done events as a mesh job, so the screen and the task chart show it too.
+     */
+    private fun runHere(job: MeshJob, finish: (List<ByteArray>, Long, Int) -> Unit) {
+        val exec = plugins.executor(job.kind)
+        if (exec == null) {
+            emit(mapOf("type" to "error", "jobId" to job.id, "message" to "Install the plugin on this phone first"))
+            return
+        }
+        busy = "Document scan (this phone)"
+        scope.launch {
+            note("job", "Started ${kindLabel(job.kind)} on this phone only: ${job.inputs.size} tasks")
+            emit(mapOf("type" to "start", "jobId" to job.id, "kind" to job.kind, "total" to job.inputs.size))
+            val t0 = clock()
+            try {
+                val results = job.inputs.mapIndexed { i, input ->
+                    val start = clock()
+                    val out = exec.execute(input)
+                    emitTask(job.id, i, deviceName, job.kind, out, clock() - start, stage = 0, final = true,
+                        startMs = start - t0, endMs = clock() - t0)
+                    out
+                }
+                val ms = clock() - t0
+                finish(results, ms, 1)
+                note("done", "${kindLabel(job.kind).replaceFirstChar { it.uppercase() }} on this phone finished in ${"%.1f".format(ms / 1000.0)} s")
+                emit(mapOf("type" to "done", "jobId" to job.id, "kind" to job.kind, "ms" to ms, "byPhone" to mapOf(deviceName to results.size)))
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "jobId" to job.id, "message" to (e.message ?: e.javaClass.simpleName)))
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    /** Copies a finished scan to Pictures/PhoneNix. Returns null when saved, otherwise the reason. */
+    fun saveScan(path: String): String? = runCatching { PageImage.saveToGallery(app, java.io.File(path)) }.getOrElse { "could not save" }
+
     // ---------------- Feature #5: plugin marketplace ----------------
 
     /** Another phone shared a plugin (mesh thread). Checked here first; only a plugin that passes is put to the user. */
@@ -992,6 +1091,14 @@ object MeshEngine {
             "startMs" to startMs, "endMs" to endMs, "why" to whyMap(why),
         )
         val extra: Map<String, Any?> = when {
+            // Document scanner: a finished strip of the one page, or a whole page (one byte per pixel, 0 or 255).
+            kind == DocScan.KIND -> docScan?.takeIf { it.id == jobId }?.let { run ->
+                if (run.strips.isNotEmpty()) run.strips.getOrNull(item)?.let { s ->
+                    mapOf("x" to 0, "y" to s.y, "w" to run.pages[0].width, "h" to s.rows, "pixels" to output, "page" to 0)
+                } else run.pages.getOrNull(item)?.let { p ->
+                    mapOf("x" to 0, "y" to 0, "w" to p.width, "h" to p.height, "pixels" to output, "page" to item)
+                }
+            } ?: emptyMap()
             // Fractal plugins (feature #5) return tiles in the same format as the built-in renderer.
             kind == TaskKinds.MANDELBROT || kind.startsWith(PLUGIN_PREFIX) -> fractalTiles.getOrNull(item)?.let { t ->
                 mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to output)
