@@ -1100,7 +1100,7 @@ object MeshEngine {
         val line = JSONObject().put("t", (at - sessionStart) / 1000.0).put("type", type).put("text", text)
         synchronized(timeline) {
             timeline.addLast(line)
-            while (timeline.size > 80) timeline.removeFirst()
+            while (timeline.size > 200) timeline.removeFirst() // enough for an exported session report
         }
     }
 

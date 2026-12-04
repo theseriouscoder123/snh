@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../engine/activity_export.dart';
 import '../../engine/jobs.dart';
 import '../../engine/mesh_engine.dart';
 import '../../engine/models.dart';
@@ -20,22 +21,73 @@ class ActivityTab extends StatefulWidget {
 class _ActivityTabState extends State<ActivityTab> {
   int _view = 0;
 
+  /// Export the session's activity: save a CSV / TXT into Downloads, or share it as text (nothing leaves the phone
+  /// without the user picking an app in the share sheet).
+  Future<void> _export() async {
+    final ex = ActivityExport(state: widget.state, jobs: widget.engine.history.records);
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            title: Text('Export activity', style: Theme.of(context).textTheme.titleMedium),
+            subtitle: const Text('Timeline, jobs and the tasks this phone ran. No task data is included.'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.table_chart_outlined),
+            title: const Text('Save as CSV'),
+            subtitle: const Text('Downloads/PhoneNix · opens in any spreadsheet'),
+            onTap: () => Navigator.pop(context, 'csv'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.description_outlined),
+            title: const Text('Save as text'),
+            subtitle: const Text('Downloads/PhoneNix · a readable report'),
+            onTap: () => Navigator.pop(context, 'txt'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.share_outlined),
+            title: const Text('Share…'),
+            subtitle: const Text('Send the report with any app'),
+            onTap: () => Navigator.pop(context, 'share'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'share') return widget.engine.shareText(ex.text(), title: 'Share activity');
+    final csv = choice == 'csv';
+    final name = '${ex.baseName}.${csv ? 'csv' : 'txt'}';
+    final error = await widget.engine.saveTextFile(name, csv ? 'text/csv' : 'text/plain', csv ? ex.csv() : ex.text());
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(error == null ? 'Saved to Downloads/PhoneNix/$name' : 'Not saved: $error')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = widget.state;
     return ListView(
       padding: const EdgeInsets.fromLTRB(kPagePadding, 4, kPagePadding, 32),
       children: [
-        SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 0, label: Text('Timeline')),
-            ButtonSegment(value: 1, label: Text('Jobs')),
-            ButtonSegment(value: 2, label: Text('This phone')),
-          ],
-          selected: {_view},
-          showSelectedIcon: false,
-          onSelectionChanged: (v) => setState(() => _view = v.first),
-        ),
+        Row(children: [
+          Expanded(
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Timeline')),
+                ButtonSegment(value: 1, label: Text('Jobs')),
+                ButtonSegment(value: 2, label: Text('This phone')),
+              ],
+              selected: {_view},
+              showSelectedIcon: false,
+              onSelectionChanged: (v) => setState(() => _view = v.first),
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton.filledTonal(tooltip: 'Export activity', onPressed: _export, icon: const Icon(Icons.ios_share_rounded)),
+        ]),
         const SizedBox(height: 16),
         ...switch (_view) {
           0 => [

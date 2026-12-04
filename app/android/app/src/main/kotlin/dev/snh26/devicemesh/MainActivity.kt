@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import dev.snh26.devicemesh.engine.MeshEngine
+import dev.snh26.devicemesh.engine.PageImage
 import dev.snh26.devicemesh.engine.Role
 import dev.snh26.devicemesh.engine.missing
 import dev.snh26.devicemesh.engine.nearbyRuntimePermissions
@@ -162,6 +163,9 @@ class MainActivity : FlutterActivity() {
                     startActivity(Intent.createChooser(send, call.argument<String>("title") ?: "Send"))
                     result.success(null)
                 }
+                "saveTextFile" -> result.success(runCatching {
+                    PageImage.saveToDownloads(this, call.argument("name")!!, call.argument("mime")!!, call.argument("text")!!)
+                }.getOrElse { "could not save" })
                 "photoJob" -> { MeshEngine.photoJob(call.argument("paths")!!, call.argument<Boolean>("blurFaces") ?: true); result.success(null) }
                 "startInterpreter" -> {
                     MeshEngine.startInterpreter(call.argument("direction")!!, call.argument<List<String?>>("pins")!!)

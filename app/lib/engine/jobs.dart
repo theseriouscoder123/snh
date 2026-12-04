@@ -454,7 +454,7 @@ class JobHistory extends ChangeNotifier {
     switch (e) {
       case JobStarted():
         _records.add(JobRecord(e.jobId, e.kind, e.total));
-        if (_records.length > 10) _records.removeAt(0);
+        if (_records.length > 30) _records.removeAt(0); // enough for the activity export
       case JobDone():
         final r = _find(e.jobId);
         if (r == null) return;

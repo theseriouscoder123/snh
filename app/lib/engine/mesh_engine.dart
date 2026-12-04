@@ -135,6 +135,10 @@ class MeshEngine {
 
   /// Use case E. Absolute file paths of the photos to analyse.
   /// Opens Android's share sheet with [text] (the user picks the app; nothing is sent without their tap).
+  /// Saves a text file into Downloads/PhoneNix. Returns null when saved, otherwise the reason.
+  Future<String?> saveTextFile(String name, String mime, String text) =>
+      _methods.invokeMethod<String>('saveTextFile', {'name': name, 'mime': mime, 'text': text});
+
   Future<void> shareText(String text, {String title = 'Send'}) =>
       _methods.invokeMethod('shareText', {'text': text, 'title': title});
 
