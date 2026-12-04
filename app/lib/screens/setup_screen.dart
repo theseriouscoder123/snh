@@ -13,6 +13,7 @@ import '../ui/components.dart';
 import 'onboarding_screen.dart';
 import 'scan_join_screen.dart';
 import '../ui/illustrations.dart';
+import '../ui/theme_toggle.dart';
 
 /// Not in a mesh yet: start one, join one (QR code or typed code), or try the simulator.
 class SetupScreen extends StatefulWidget {
@@ -98,20 +99,30 @@ class _SetupScreenState extends State<SetupScreen> {
     final c = TextEditingController(text: _name);
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Phone name'),
-        content: TextField(
-          controller: c,
-          autofocus: true,
-          maxLength: 20,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(helperText: 'Others see this name.'),
-          onSubmitted: (v) => Navigator.pop(context, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Save')),
-        ],
+      // StatefulBuilder: Save is disabled while the field is empty (a phone must have a name).
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) {
+          final ok = c.text.trim().isNotEmpty;
+          return AlertDialog(
+            title: const Text('Phone name'),
+            content: TextField(
+              controller: c,
+              autofocus: true,
+              maxLength: 20,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                helperText: 'Others see this name.',
+                errorText: ok ? null : 'Enter a name',
+              ),
+              onChanged: (_) => setDialog(() {}),
+              onSubmitted: (v) => ok ? Navigator.pop(context, v) : null,
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              FilledButton(onPressed: ok ? () => Navigator.pop(context, c.text) : null, child: const Text('Save')),
+            ],
+          );
+        },
       ),
     );
     if (name != null && name.trim().isNotEmpty) await widget.prefs.setDeviceName(name.trim());
@@ -131,9 +142,18 @@ class _SetupScreenState extends State<SetupScreen> {
             : ListView(
                 padding: const EdgeInsets.fromLTRB(kPagePadding, 16, kPagePadding, 32),
                 children: [
-                  const Align(alignment: Alignment.centerLeft, child: Wordmark(size: 34)),
+                  Row(children: [
+                    const Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Wordmark(size: 34, animate: true),
+                      ),
+                    ),
+                    ThemeToggleButton(prefs: widget.prefs),
+                  ]),
                   const SizedBox(height: 20),
-                  const ArtPanel(Art.mesh, height: 150),
+                  const FadeSlideIn(delay: Duration(milliseconds: 120), child: ArtPanel(Art.mesh, height: 150)),
                   const SizedBox(height: 22),
                   Text('Pool the phones around you', style: text.headlineMedium),
                   const SizedBox(height: 6),

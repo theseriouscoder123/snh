@@ -4,6 +4,7 @@ import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../ui/app_prefs.dart';
 import '../ui/components.dart';
+import '../ui/theme_toggle.dart';
 import 'tabs/activity_tab.dart';
 import 'tabs/home_tab.dart';
 import 'tabs/mesh_tab.dart';
@@ -48,18 +49,27 @@ class _SessionShellState extends State<SessionShell> with SingleTickerProviderSt
     final isCoordinator = st.role == MeshRole.coordinator;
     final pending = st.pendingJoins.length;
     final offers = st.pluginOffers.length;
+    // With very large text the role pill and the app bar buttons don't fit together: show the role as an icon then.
+    final compact = MediaQuery.textScalerOf(context).scale(10) > 15;
     return Scaffold(
       appBar: AppBar(
         title: Text(_titles[_tab]),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: StatusPill(
-              isCoordinator ? 'Coordinator' : 'Worker',
-              tone: isCoordinator ? Tone.primary : Tone.neutral,
-              icon: isCoordinator ? Icons.hub_rounded : Icons.memory_rounded,
+          if (_tab == 0) ThemeToggleButton(prefs: widget.prefs),
+          if (compact)
+            Tooltip(
+              message: isCoordinator ? 'Coordinator' : 'Worker',
+              child: Icon(isCoordinator ? Icons.hub_rounded : Icons.memory_rounded, semanticLabel: isCoordinator ? 'Coordinator' : 'Worker'),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: StatusPill(
+                isCoordinator ? 'Coordinator' : 'Worker',
+                tone: isCoordinator ? Tone.primary : Tone.neutral,
+                icon: isCoordinator ? Icons.hub_rounded : Icons.memory_rounded,
+              ),
             ),
-          ),
           IconButton(
             tooltip: 'Leave the mesh',
             icon: const Icon(Icons.logout_rounded),

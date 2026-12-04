@@ -5,6 +5,7 @@ import '../../engine/models.dart';
 import '../../ui/app_prefs.dart';
 import '../../ui/brand.dart';
 import '../../ui/components.dart';
+import '../../ui/permissions.dart';
 import '../diagnostics_screen.dart';
 import '../plugins_screen.dart';
 import '../shell.dart';
@@ -56,6 +57,8 @@ class SettingsTab extends StatelessWidget {
             onTap: () => _push(context, () => PluginsScreen(engine: engine, initial: state)),
           ),
         ]),
+        const SectionHeader('Permissions'),
+        PermissionsCard(engine: engine),
         const SectionHeader('Appearance'),
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -105,7 +108,7 @@ class SettingsTab extends StatelessWidget {
             subtitle: 'Libraries, models and fonts used in this app',
             onTap: () => showLicensePage(
               context: context,
-              applicationName: 'DeviceMesh',
+              applicationName: kAppName,
               applicationVersion: '1.0',
               applicationIcon: const Padding(padding: EdgeInsets.all(12), child: MeshLogo(size: 48)),
             ),

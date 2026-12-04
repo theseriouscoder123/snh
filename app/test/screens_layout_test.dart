@@ -35,6 +35,15 @@ void main() {
               'location': true,
               'model': 'Pixel 8',
               'sdk': 37,
+              // Every state of the permission rows: allowed, can ask, refused for good.
+              'permissions': {
+                'nearby': 'granted',
+                'notifications': 'ask',
+                'microphone': 'granted', // the interpreter asks for it on open
+                'camera': 'blocked',
+                'sms': 'ask',
+                'location': 'ask',
+              },
             },
           'getUiPrefs' => {'themeMode': 'dark', 'onboarded': true, 'deviceName': 'Pixel'},
           _ => null,
@@ -226,6 +235,16 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      testWidgets('onboarding name and permissions lay out ($tag)', (tester) async {
+        await pump(tester, OnboardingScreen(engine: MeshEngine(), prefs: AppPrefs()), dark: dark, text: scale);
+        for (var i = 0; i < 2; i++) {
+          await tester.tap(find.byType(FilledButton).last);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(tester.takeException(), isNull);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+
       testWidgets('welcome lays out ($tag)', (tester) async {
         await pump(tester, OnboardingScreen(engine: MeshEngine(), prefs: AppPrefs()), dark: dark, text: scale);
         await tester.pump(const Duration(milliseconds: 100));
@@ -235,4 +254,27 @@ void main() {
       });
     }
   }
+
+  // Bug from the 4 Dec phone check: clearing the name refilled it with the phone's model on the next status poll.
+  testWidgets('a cleared phone name stays empty and blocks Get started', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.dark(), home: OnboardingScreen(engine: MeshEngine(), prefs: AppPrefs())));
+    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    }
+    final field = find.byType(TextField);
+    expect(field, findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, 'Pixel8');
+    await tester.enterText(field, '');
+    await tester.pump(const Duration(milliseconds: 2500)); // two status polls
+    expect(tester.widget<TextField>(field).controller!.text, '');
+    final getStarted = find.widgetWithText(FilledButton, 'Get started');
+    expect(tester.widget<FilledButton>(getStarted).onPressed, isNull);
+    expect(find.text('Give this phone a name to continue'), findsOneWidget);
+    await tester.enterText(field, 'Kitchen');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(getStarted).onPressed, isNotNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

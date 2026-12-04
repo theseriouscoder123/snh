@@ -8,6 +8,7 @@ import '../ui/app_prefs.dart';
 import '../ui/brand.dart';
 import '../ui/components.dart';
 import '../ui/illustrations.dart';
+import '../ui/permissions.dart';
 
 /// First launch only: what DeviceMesh is, the permissions and radios it needs, and this phone's name.
 class OnboardingScreen extends StatefulWidget {
@@ -27,9 +28,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Timer? _poll;
   final _name = TextEditingController();
 
+  /// The name field is pre-filled once (saved name, else the phone's model); after that it's the user's to edit.
+  bool _namePrefilled = false;
+
   @override
   void initState() {
     super.initState();
+    if (widget.prefs.deviceName != null) {
+      _name.text = widget.prefs.deviceName!;
+      _namePrefilled = true;
+    }
     _refresh();
     // Permissions and radios can change from quick settings at any time.
     _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
@@ -40,7 +48,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (!mounted) return;
     setState(() {
       _status = s;
-      if (_name.text.isEmpty) _name.text = widget.prefs.deviceName ?? s.model.replaceAll(' ', '');
+      if (!_namePrefilled) {
+        _name.text = s.model.replaceAll(' ', '');
+        _namePrefilled = true;
+      }
     });
   }
 
@@ -208,7 +219,8 @@ class _Ready extends StatelessWidget {
       const SizedBox(height: 16),
       Text('Get this phone ready', style: text.headlineMedium),
       const SizedBox(height: 8),
-      Text('Nearby phones find each other with Bluetooth and Wi-Fi. Android asks you to allow this once.',
+      Text('Nearby phones find each other with Bluetooth and Wi-Fi. Only Nearby devices is essential: anything else is '
+          'asked the first time a feature needs it.',
           style: text.bodyLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
       const SizedBox(height: 24),
       if (st == null)
@@ -221,9 +233,9 @@ class _Ready extends StatelessWidget {
         else
           const Notice(
             tone: Tone.info,
-            title: 'Why these?',
-            body: 'Nearby Devices finds phones around you. Camera and microphone are only used when you run a camera or '
-                'voice feature, and the app always shows when they are in use.',
+            title: 'What about the camera and microphone?',
+            body: 'They are asked only when you use a camera or voice feature, and you can change any of them later in '
+                'Settings > Permissions.',
           ),
       ],
     ]);
@@ -243,12 +255,14 @@ class ReadinessList extends StatelessWidget {
     return AppCard(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(children: [
-        _CheckRow(
-          ok: st.missingPermissions.isEmpty,
-          title: 'Nearby devices permission',
-          detail: st.missingPermissions.isEmpty ? 'Allowed' : 'Needed to find other phones',
-          fix: st.missingPermissions.isEmpty ? null : ('Allow', engine.requestPermissions),
+        // One row per permission, each with its own button: tapping Allow asks for that permission only.
+        PermissionRow(
+          group: 'nearby',
+          state: st.permissions['nearby'] ?? (st.missingPermissions.isEmpty ? PermState.granted : PermState.ask),
+          engine: engine,
         ),
+        if (st.permissions.containsKey('notifications'))
+          PermissionRow(group: 'notifications', state: st.permissions['notifications']!, engine: engine),
         _CheckRow(
           ok: st.bluetooth,
           title: 'Bluetooth',
@@ -314,7 +328,11 @@ class _NamePhone extends StatelessWidget {
         onChanged: (_) => onChanged(),
         textCapitalization: TextCapitalization.words,
         maxLength: 20,
-        decoration: const InputDecoration(labelText: 'Phone name', hintText: 'e.g. Pixel, Kitchen tablet'),
+        decoration: InputDecoration(
+          labelText: 'Phone name',
+          hintText: 'e.g. Pixel, Kitchen tablet',
+          errorText: controller.text.trim().isEmpty ? 'Give this phone a name to continue' : null,
+        ),
       ),
     ]);
   }

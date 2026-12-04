@@ -7,6 +7,7 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../ui/components.dart';
+import '../ui/permissions.dart';
 import '../ui/illustrations.dart';
 
 /// Feature #6: the phones' sensors and cameras as one instrument. A room snapshot (every phone's noise, light, motion,
@@ -66,7 +67,13 @@ class _SensingScreenState extends State<SensingScreen> {
               const FeatureHeader(Art.sensing, 'Read sound, light and motion from every phone at the same moment.'),
               const SectionHeader('Room snapshot', top: 12),
               FilledButton.icon(
-                onPressed: idle && alive.isNotEmpty ? () => widget.engine.roomSnapshot() : null,
+                onPressed: idle && alive.isNotEmpty
+                    ? () async {
+                        // Noise needs the mic: asked the first time (the snapshot still runs without it).
+                        await ensurePermission(context, widget.engine, 'microphone');
+                        widget.engine.roomSnapshot();
+                      }
+                    : null,
                 icon: state.busy == 'Room snapshot'
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.sensors),
@@ -94,6 +101,7 @@ class _SensingScreenState extends State<SensingScreen> {
                 const SizedBox(height: 10),
                 for (final r in s.readings) ...[_ReadingCard(r), const SizedBox(height: 8)],
               ],
+              PermissionsCard(engine: widget.engine, groups: const ['camera'], onlyMissing: true),
               SectionHeader('Cameras',
                   subtitle: cameras.isEmpty
                       ? 'No phone offers its camera yet (it needs camera permission and the app open).'

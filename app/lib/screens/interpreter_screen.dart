@@ -6,6 +6,7 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../ui/components.dart';
+import '../ui/permissions.dart';
 import '../widgets/task_chart.dart';
 import '../ui/illustrations.dart';
 
@@ -53,6 +54,10 @@ class _InterpreterScreenState extends State<InterpreterScreen> {
   void initState() {
     super.initState();
     _sub = widget.engine.jobs.listen(_onEvent);
+    // The interpreter is where the microphone is first needed: ask now (once), so this phone can listen.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ensurePermission(context, widget.engine, 'microphone');
+    });
   }
 
   @override

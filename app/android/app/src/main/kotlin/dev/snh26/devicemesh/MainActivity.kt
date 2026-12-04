@@ -1,6 +1,7 @@
 package dev.snh26.devicemesh
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -10,7 +11,7 @@ import dev.snh26.devicemesh.engine.MeshEngine
 import dev.snh26.devicemesh.engine.Role
 import dev.snh26.devicemesh.engine.missing
 import dev.snh26.devicemesh.engine.nearbyRuntimePermissions
-import dev.snh26.devicemesh.engine.optionalPermissions
+import dev.snh26.devicemesh.engine.permissionGroups
 import dev.snh26.devicemesh.engine.radioState
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,15 +49,27 @@ class MainActivity : FlutterActivity() {
                     result.success(
                         mapOf(
                             "missingPermissions" to missing(this, nearbyRuntimePermissions()),
+                            "permissions" to permissionStatus(),
                             "bluetooth" to r.bluetooth, "wifi" to r.wifi, "location" to r.location,
                             "model" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT,
                         )
                     )
                 }
+                // One permission group at a time ("nearby" by default), so each prompt matches what the user tapped.
                 "requestPermissions" -> {
-                    val ask = missing(this, nearbyRuntimePermissions() + optionalPermissions())
-                    if (ask.isNotEmpty()) ActivityCompat.requestPermissions(this, ask.toTypedArray(), 1)
-                    result.success(null) // Dart re-polls "status" every second
+                    val group = call.argument<String>("group") ?: "nearby"
+                    val ask = missing(this, permissionGroups()[group].orEmpty())
+                    if (ask.isNotEmpty()) {
+                        val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+                        prefs.edit().putStringSet("permAsked", prefs.getStringSet("permAsked", emptySet())!! + group).apply()
+                        ActivityCompat.requestPermissions(this, ask.toTypedArray(), 1)
+                    }
+                    result.success(null) // Dart re-polls "status"
+                }
+                // After two refusals Android stops showing the prompt; the only way left is the app's settings page.
+                "openAppSettings" -> {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                    result.success(null)
                 }
                 // Feature #10: asked only when the person uses Relay (texting / adding their position).
                 "requestRelayPermissions" -> {
@@ -195,6 +208,22 @@ class MainActivity : FlutterActivity() {
                 MeshEngine.jobSink = null
             }
         })
+    }
+
+    /**
+     * Per group: "granted", "ask" (a prompt will show) or "blocked" (refused for good: only Settings can change it).
+     * "blocked" = asked before, still refused, and Android no longer offers a rationale, i.e. it won't prompt again.
+     */
+    private fun permissionStatus(): Map<String, String> {
+        val asked = getSharedPreferences("ui", MODE_PRIVATE).getStringSet("permAsked", emptySet())!!
+        return permissionGroups().mapValues { (group, perms) ->
+            val missing = missing(this, perms)
+            when {
+                missing.isEmpty() -> "granted"
+                group in asked && missing.none { ActivityCompat.shouldShowRequestPermissionRationale(this, it) } -> "blocked"
+                else -> "ask"
+            }
+        }
     }
 
     override fun onDestroy() {

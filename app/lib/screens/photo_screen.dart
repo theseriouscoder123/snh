@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../ui/components.dart';
+import '../ui/permissions.dart';
 import '../ui/illustrations.dart';
 import '../widgets/common.dart';
 import '../widgets/task_chart.dart';
@@ -148,6 +149,8 @@ class _PhotoScreenState extends State<PhotoScreen> {
   }
 
   Future<void> _take() async {
+    // Asked here, the first time it's needed (the app declares CAMERA, so Android requires it for the camera app too).
+    if (!await ensurePermission(context, widget.engine, 'camera')) return;
     final shot = await _picker.pickImage(source: ImageSource.camera);
     if (shot == null) return;
     _replacePhotos([_Photo(shot.path)]);

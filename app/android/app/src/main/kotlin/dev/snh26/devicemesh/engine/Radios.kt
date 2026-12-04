@@ -26,14 +26,19 @@ fun nearbyRuntimePermissions(): List<String> = buildList {
 }
 
 /**
- * Nice to have, not required: without notifications the foreground-service notification is hidden; without the mic
- * this phone just doesn't offer the "listen" ability to the interpreter.
+ * Every runtime permission the app uses, grouped the way the user sees them. Only "nearby" is essential (no mesh
+ * without it) and is asked at onboarding; notifications are recommended there; the rest are asked when a feature needs
+ * them (mic: interpreter / sensing, camera: photos / sensing, sms + location: Relay) or from Settings > Permissions.
+ * On Android 12 and older, location is part of "nearby" (Bluetooth scanning needs it there).
  */
-fun optionalPermissions(): List<String> = buildList {
-    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-    add(Manifest.permission.RECORD_AUDIO)
-    add(Manifest.permission.CAMERA) // sensing mesh: remote camera
-}
+fun permissionGroups(): Map<String, List<String>> = linkedMapOf(
+    "nearby" to nearbyRuntimePermissions(),
+    "notifications" to if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList(),
+    "microphone" to listOf(Manifest.permission.RECORD_AUDIO),
+    "camera" to listOf(Manifest.permission.CAMERA),
+    "sms" to listOf(Manifest.permission.SEND_SMS),
+    "location" to listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+).filterValues { it.isNotEmpty() }
 
 fun missing(ctx: Context, perms: List<String>) =
     perms.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../engine/mesh_engine.dart';
 import '../../engine/models.dart';
 import '../../ui/components.dart';
+import '../../ui/permissions.dart';
 import '../../ui/illustrations.dart';
 
 /// A phone with the right code asking to join. Approve only if its 4 digits match the ones on that phone.
@@ -236,6 +237,9 @@ class AbilitiesCard extends StatelessWidget {
             runSpacing: 8,
             children: [for (final k in state.myKinds) Chip(label: Text(abilityLabel(k)))],
           ),
+          // Microphone and camera are asked when needed, not at onboarding: offer them here so this phone can lend
+          // its mic (interpreter, sensing) and camera (sensing) to the mesh.
+          PermissionsCard(engine: engine, groups: const ['microphone', 'camera'], onlyMissing: true, framed: false),
           if (!state.translationReady) ...[
             const SizedBox(height: 12),
             OutlinedButton.icon(

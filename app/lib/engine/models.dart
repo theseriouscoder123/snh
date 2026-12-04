@@ -514,6 +514,7 @@ class MeshState {
 class DeviceStatus {
   const DeviceStatus({
     required this.missingPermissions,
+    this.permissions = const {},
     required this.bluetooth,
     required this.wifi,
     required this.location,
@@ -522,6 +523,9 @@ class DeviceStatus {
   });
 
   final List<String> missingPermissions;
+
+  /// Per permission group ('nearby', 'notifications', 'microphone', 'camera', 'sms', 'location'): see [PermState].
+  final Map<String, PermState> permissions;
   final bool bluetooth;
   final bool wifi;
   final bool location;
@@ -534,6 +538,10 @@ class DeviceStatus {
 
   factory DeviceStatus.fromMap(Map<Object?, Object?> m) => DeviceStatus(
         missingPermissions: [for (final p in (m['missingPermissions'] as List? ?? const [])) p as String],
+        permissions: {
+          for (final e in ((m['permissions'] as Map?) ?? const {}).entries)
+            e.key as String: switch (e.value) { 'granted' => PermState.granted, 'blocked' => PermState.blocked, _ => PermState.ask },
+        },
         bluetooth: m['bluetooth'] as bool? ?? false,
         wifi: m['wifi'] as bool? ?? false,
         location: m['location'] as bool? ?? false,
@@ -541,3 +549,6 @@ class DeviceStatus {
         sdk: m['sdk'] as int? ?? 0,
       );
 }
+
+/// A permission group's state. [blocked]: refused for good, so Android won't prompt again; only Settings can fix it.
+enum PermState { granted, ask, blocked }

@@ -33,7 +33,12 @@ class MeshEngine {
   Future<DeviceStatus> status() async =>
       DeviceStatus.fromMap(await _methods.invokeMethod<Map<Object?, Object?>>('status') ?? const {});
 
-  Future<void> requestPermissions() => _methods.invokeMethod('requestPermissions');
+  /// Asks for one permission group ('nearby' by default, or 'notifications', 'microphone', 'camera', 'sms',
+  /// 'location'), so the prompt matches what the user tapped. The answer shows up in [status].
+  Future<void> requestPermissions([String group = 'nearby']) => _methods.invokeMethod('requestPermissions', {'group': group});
+
+  /// The app's page in Android settings (for a permission refused for good).
+  Future<void> openAppSettings() => _methods.invokeMethod('openAppSettings');
   Future<void> openRadioSettings() => _methods.invokeMethod('openRadioSettings');
 
   // ---- Feature #10: Relay ----
