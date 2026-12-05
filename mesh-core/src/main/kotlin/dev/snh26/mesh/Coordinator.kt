@@ -13,6 +13,7 @@ import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
 import dev.snh26.mesh.protocol.Hello
+import dev.snh26.mesh.protocol.HopCarry
 import dev.snh26.mesh.protocol.ItemResult
 import dev.snh26.mesh.protocol.JobDone
 import dev.snh26.mesh.protocol.JobFinished
@@ -85,6 +86,12 @@ data class MeshConfig(
      * not the phone (e.g. a plugin that loops forever). Before that, it is retried on another phone.
      */
     val maxTaskFailures: Int = 2,
+    /**
+     * Multi-hop: an extended-range session. Every phone also advertises as a relay and links to relays it can hear, so
+     * phones out of the coordinator's range still get group chat, files and SOS through phones in between (see
+     * dev.snh26.mesh.hop). Work stays on the coordinator's links.
+     */
+    val extendedRange: Boolean = false,
 )
 
 /** The job stopped because a task kept failing (see MeshConfig.maxTaskFailures). */
@@ -675,6 +682,8 @@ class Coordinator(
             // Feature #10. The authenticated sender's name, not the one in the message: a phone can't post as another.
             is RelayPost -> postRelay(m.msg.copy(from = w.name))
             is RelayDone -> relayResult(m.id, w.name, m.error)
+            // Multi-hop: only from admitted phones (this branch), never from a phone still waiting for approval.
+            is HopCarry -> onHop(from, w.name, frame.payload)
             is PluginOffer -> {
                 // The authenticated sender's name, not the one it claims in the message.
                 onPluginOffer(frame.payload, nameOf(from))
@@ -1184,6 +1193,26 @@ class Coordinator(
 
     /** A check-in / SOS posted on this (coordinator) phone. */
     suspend fun relayPost(m: RelayMessage) = postRelay(m.copy(from = localName))
+
+    /**
+     * Multi-hop: a check-in / SOS that hopped here from [origin], possibly a phone out of this coordinator's range. Posted
+     * under the name it was written with (the hop links it came over are all authenticated with the pairing code).
+     */
+    suspend fun relayPostHopped(m: RelayMessage, origin: String) = postRelay(m.copy(from = origin))
+
+    // ---------------- Multi-hop ----------------
+
+    /** A hop packet from admitted phone [node] (named [name]). Set by MeshNode. */
+    var onHop: suspend (node: NodeId, name: String, packet: ByteArray) -> Unit = { _, _, _ -> }
+
+    /** Admitted phones that are alive: the coordinator links hop packets can go out on. */
+    fun hopPeers(): List<Pair<NodeId, String>> =
+        workers.values.filter { !it.isLocal && it.status != NodeStatus.DEAD }.map { it.id to it.name }
+
+    suspend fun sendHop(node: NodeId, packet: ByteArray) {
+        if (workers[node]?.takeIf { !it.isLocal && it.status != NodeStatus.DEAD } == null) return
+        send(node, Frame(HopCarry, packet))
+    }
 
     private suspend fun postRelay(m: RelayMessage) {
         if (m.lat != null && m.lon != null) positions[m.from] = RelayPosition(m.from, m.lat, m.lon, m.accuracyM, m.at)

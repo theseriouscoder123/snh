@@ -30,4 +30,23 @@ interface Transport {
     suspend fun connect(peer: NodeId)
     suspend fun send(peer: NodeId, bytes: ByteArray)
     suspend fun disconnect(peer: NodeId)
+
+    // ---- Multi-hop ("extended range" sessions, see dev.snh26.mesh.hop). Defaults: a plain star transport. ----
+
+    /** What a link is for: the mesh's own coordinator link ([LinkKind.STAR]) or an extra neighbour link for hops. */
+    fun linkKind(peer: NodeId): LinkKind = LinkKind.STAR
+
+    /** A discovered peer advertises as a relay (any phone in an extended-range session), not as the coordinator. */
+    fun isRelay(peer: NodeId): Boolean = false
+
+    /** The name a discovered or connected peer advertises (for tie-breaks and display); null if unknown. */
+    fun peerName(peer: NodeId): String? = null
+
+    /** Opens a hop link (not a coordinator link) to a relay. */
+    suspend fun connectHop(peer: NodeId) {}
+
+    /** Advertises this phone as a relay, so phones out of the coordinator's range can link to it. */
+    suspend fun startRelayAdvertising() {}
 }
+
+enum class LinkKind { STAR, HOP }

@@ -144,6 +144,13 @@ data class RelayBoard(
     val senders: List<String> = emptyList(),
 ) : MeshMessage
 
+/**
+ * Multi-hop: one packet of the hop layer (dev.snh26.mesh.hop), carried over this coordinator link. The packet is the
+ * payload; the link's encryption protects it like any other frame.
+ */
+@Serializable @SerialName("hop")
+data object HopCarry : MeshMessage
+
 /** Several byte arrays in one payload: [u32 count]([u32 length][bytes])*. */
 object Blobs {
     fun encode(parts: List<ByteArray>): ByteArray {

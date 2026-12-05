@@ -34,6 +34,16 @@ class MeshSecret(private val pairingCode: String) {
         return key
     }
 
+    /**
+     * Multi-hop: the key for one hop link between two relays, which never got the coordinator's session salt (a phone
+     * out of the coordinator's range can't). Same PBKDF2 from the pairing code, salted with both phones' fresh random
+     * nonces, so every hop link has its own key and old recordings or precomputed tables don't help. Not cached.
+     */
+    fun hopLinkKey(initiatorNonce: ByteArray, acceptorNonce: ByteArray): ByteArray =
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(PBEKeySpec(pairingCode.toCharArray(), "hop".encodeToByteArray() + initiatorNonce + acceptorNonce, PBKDF2_ITERATIONS, 256))
+            .encoded
+
     companion object {
         const val PBKDF2_ITERATIONS = 20_000
         const val NONCE_LEN = 16

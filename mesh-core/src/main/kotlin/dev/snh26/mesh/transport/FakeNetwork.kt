@@ -43,6 +43,11 @@ class FakeNetwork(
     private val advertising = mutableSetOf<NodeId>()
     private val discovering = mutableSetOf<NodeId>()
     private val connections = mutableSetOf<Pair<NodeId, NodeId>>() // stored in both directions
+    /** Multi-hop: phones advertising as relays, and which connections are hop links (both directions). */
+    private val relays = mutableSetOf<NodeId>()
+    private val hopLinks = mutableSetOf<Pair<NodeId, NodeId>>()
+    /** Pairs of phones too far apart to hear each other (unordered). Unlike [partition], any shape of network. */
+    private val farApart = mutableSetOf<Set<NodeId>>()
     private var groups: Map<NodeId, Int> = emptyMap()
     private val radioFreeAt = mutableMapOf<NodeId, Long>()
 
@@ -81,6 +86,7 @@ class FakeNetwork(
         val peers = connections.filter { it.first == id }.map { it.second }
         peersBeforeKill[id] = peers
         connections.removeAll { it.first == id || it.second == id }
+        hopLinks.removeAll { it.first == id || it.second == id }
         if (notifyPeers) peers.forEach { nodes[it]?.emit(Disconnected(id)) }
     }
 
@@ -102,8 +108,13 @@ class FakeNetwork(
         groups = emptyMap()
     }
 
+    /** [a] and [b] are out of radio range of each other (they can still reach each other through other phones). */
+    fun outOfRange(a: String, b: String) {
+        farApart += setOf(NodeId(a), NodeId(b))
+    }
+
     private fun reachable(a: NodeId, b: NodeId) =
-        a !in dead && b !in dead && (groups[a] ?: 0) == (groups[b] ?: 0)
+        a !in dead && b !in dead && (groups[a] ?: 0) == (groups[b] ?: 0) && setOf(a, b) !in farApart
 
     private fun connected(a: NodeId, b: NodeId) = (a to b) in connections
 
@@ -146,14 +157,41 @@ class FakeNetwork(
         }
 
         override suspend fun startAdvertising() {
+            relays -= localId // a relay that takes over advertises as the coordinator from now on
             advertising += localId
+            discovering.filter { it != localId && reachable(it, localId) }
+                .forEach { nodes.getValue(it).emit(PeerFound(localId)) }
+        }
+
+        override suspend fun startRelayAdvertising() {
+            if (localId in advertising) return
+            relays += localId
             discovering.filter { it != localId && reachable(it, localId) }
                 .forEach { nodes.getValue(it).emit(PeerFound(localId)) }
         }
 
         override suspend fun startDiscovery() {
             discovering += localId
-            advertising.filter { it != localId && reachable(localId, it) }.forEach { emit(PeerFound(it)) }
+            (advertising + relays).filter { it != localId && reachable(localId, it) }.forEach { emit(PeerFound(it)) }
+        }
+
+        override fun isRelay(peer: NodeId) = peer in relays && peer !in advertising
+        override fun peerName(peer: NodeId) = peer.v
+        override fun linkKind(peer: NodeId) = if ((localId to peer) in hopLinks) LinkKind.HOP else LinkKind.STAR
+
+        override suspend fun connectHop(peer: NodeId) {
+            if (!reachable(localId, peer)) return
+            val d = latency()
+            scope.launch {
+                delay(d)
+                if (!reachable(localId, peer)) return@launch
+                connections += localId to peer
+                connections += peer to localId
+                hopLinks += localId to peer
+                hopLinks += peer to localId
+                emit(Connected(peer))
+                nodes.getValue(peer).emit(Connected(localId))
+            }
         }
 
         override suspend fun stopDiscovery() {
@@ -179,6 +217,8 @@ class FakeNetwork(
             connections -= localId to peer
             connections -= peer to localId
             nodes[peer]?.emit(Disconnected(localId))
+            hopLinks -= localId to peer
+            hopLinks -= peer to localId
         }
     }
 }

@@ -11,6 +11,7 @@ import dev.snh26.mesh.protocol.Frame
 import dev.snh26.mesh.protocol.FrameCodec
 import dev.snh26.mesh.protocol.Heartbeat
 import dev.snh26.mesh.protocol.Hello
+import dev.snh26.mesh.protocol.HopCarry
 import dev.snh26.mesh.protocol.ItemResult
 import dev.snh26.mesh.protocol.JobDone
 import dev.snh26.mesh.protocol.JobFinished
@@ -78,6 +79,9 @@ class Worker(
     var onRelaySend: suspend (RelayMessage) -> String? = { "this phone can't send texts" }
     /** Feature #10: the group's outbox and positions, as the coordinator last sent them. */
     var onRelayBoard: (RelayBoard) -> Unit = {}
+
+    /** Multi-hop: a hop packet from the coordinator link (see dev.snh26.mesh.hop.HopRouter). */
+    var onHop: suspend (packet: ByteArray) -> Unit = {}
 
     /** The coordinator's last roster: who is in the mesh and, in order, who takes over. */
     var roster: Roster? = null
@@ -190,6 +194,14 @@ class Worker(
         val c = coordinator ?: return false
         if (state != State.ACTIVE) return false
         send(c, RelayPost(m))
+        return true
+    }
+
+    /** Multi-hop: sends a hop packet to the coordinator. False if not admitted right now. */
+    suspend fun sendHop(packet: ByteArray): Boolean {
+        val c = coordinator ?: return false
+        if (state != State.ACTIVE) return false
+        send(c, HopCarry, packet)
         return true
     }
 
@@ -367,6 +379,7 @@ class Worker(
             is JobFinished -> return onJobFinished(msg.jobId, msg.error)
             is PluginOffer -> return onPluginOffer(frame.payload, msg.sharedBy)
             is RelayBoard -> return onRelayBoard(msg)
+            is HopCarry -> return if (state == State.ACTIVE) onHop(frame.payload) else Unit
             is RelaySend -> {
                 // Sending can take seconds (the radio): don't hold up heartbeats. The answer goes to whichever
                 // coordinator we have when it finishes (after a failover, the new one simply learns it was sent).
