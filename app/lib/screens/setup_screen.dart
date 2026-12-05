@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../engine/join_qr.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
+import '../engine/saved_group.dart';
 import '../ui/app_prefs.dart';
 import '../ui/brand.dart';
 import '../ui/components.dart';
@@ -36,8 +37,16 @@ class _SetupScreenState extends State<SetupScreen> {
 
   /// A/B test option (real-phone session): Nearby's NON_DISRUPTIVE connection type. Set the same on every phone.
   bool _nonDisruptive = false;
+
+  /// Multi-hop: phones out of the coordinator's range reach the group through other phones.
+  bool _extendedRange = false;
   int _rounds = 300000;
   bool _starting = false;
+
+  /// Persistent groups: open straight into the saved group once per app launch (not again after the user stops).
+  static bool _autoTried = false;
+  Timer? _autoTimer;
+  int _autoIn = 0;
 
   static String _randomCode() => (Random.secure().nextInt(900000) + 100000).toString();
 
@@ -52,27 +61,71 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<void> _refresh() async {
     final s = await widget.engine.status();
-    if (mounted) setState(() => _status = s);
+    if (!mounted) return;
+    setState(() => _status = s);
+    final g = widget.prefs.savedGroup;
+    if (!_autoTried && s.ready && g != null && g.autoRejoin) {
+      _autoTried = true;
+      _countDownTo(g);
+    }
   }
+
+  /// A short, cancelable countdown so a phone that opens into its group can still be used for something else.
+  void _countDownTo(SavedGroup g) {
+    setState(() => _autoIn = 3);
+    _autoTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      setState(() => _autoIn--);
+      if (_autoIn <= 0) {
+        t.cancel();
+        _rejoin(g);
+      }
+    });
+  }
+
+  void _cancelAuto() {
+    _autoTimer?.cancel();
+    setState(() => _autoIn = 0);
+  }
+
+  void _rejoin(SavedGroup g) => _start(g.role,
+      code: g.code, extendedRange: g.extendedRange, requireApproval: g.requireApproval, mesh: g.mesh);
 
   @override
   void dispose() {
     _poll?.cancel();
+    _autoTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _start(MeshRole role, {String? code, bool simulated = false}) async {
+  Future<void> _start(MeshRole role,
+      {String? code, bool simulated = false, bool? extendedRange, bool? requireApproval, String mesh = ''}) async {
     if (_starting) return;
-    setState(() => _starting = true);
+    _autoTimer?.cancel();
+    setState(() {
+      _starting = true;
+      _autoIn = 0;
+    });
+    final g = SavedGroup(
+      code: code ?? _code,
+      role: role,
+      mesh: role == MeshRole.coordinator ? _name : mesh,
+      extendedRange: extendedRange ?? _extendedRange,
+      requireApproval: requireApproval ?? _requireApproval,
+      savedAt: DateTime.now().millisecondsSinceEpoch,
+    );
     await widget.engine.start(
       role: role,
       name: _name,
-      pairingCode: code ?? _code,
+      pairingCode: g.code,
       rounds: _rounds,
-      requireApproval: simulated ? false : _requireApproval,
+      requireApproval: simulated ? false : g.requireApproval,
       simulated: simulated,
       nonDisruptive: _nonDisruptive,
+      extendedRange: g.extendedRange,
     );
+    // Persistent groups: remember every real group (never the simulator) so it can be rejoined in one tap.
+    if (!simulated) await widget.prefs.setSavedGroup(g.replacing(widget.prefs.savedGroup));
     // The session screen replaces this one as soon as the engine reports it is running.
     if (mounted) setState(() => _starting = false);
   }
@@ -83,7 +136,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (q.isManual) return _enterCode();
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(q.mesh.isEmpty ? 'Joining the mesh…' : "Joining ${q.mesh}'s mesh…")));
-    _start(MeshRole.worker, code: q.code);
+    _start(MeshRole.worker, code: q.code, extendedRange: q.extendedRange, mesh: q.mesh);
   }
 
   Future<void> _enterCode() async {
@@ -194,6 +247,25 @@ class _SetupScreenState extends State<SetupScreen> {
                     const SizedBox(height: 12),
                     ReadinessList(status: st, engine: widget.engine),
                   ],
+                  if (widget.prefs.savedGroup case final g?) ...[
+                    const SizedBox(height: 20),
+                    SavedGroupCard(
+                      group: g,
+                      countdown: _autoIn,
+                      enabled: ready && !_starting,
+                      onRejoin: () => _rejoin(g),
+                      onCancel: _cancelAuto,
+                      onAutoRejoin: (v) async {
+                        await widget.prefs.setSavedGroup(g.copyWith(autoRejoin: v));
+                        if (mounted) setState(() {});
+                      },
+                      onForget: () async {
+                        _cancelAuto();
+                        await widget.prefs.setSavedGroup(null);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 24),
                   FadeSlideIn(
                     delay: const Duration(milliseconds: 220),
@@ -247,7 +319,7 @@ class _SetupScreenState extends State<SetupScreen> {
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text('Try the simulator', style: text.titleSmall),
                           const SizedBox(height: 2),
-                          Text('Explore with three virtual phones.', style: text.bodySmall),
+                          Text('Explore with virtual phones, one of them out of range.', style: text.bodySmall),
                         ]),
                       ),
                       Icon(Icons.chevron_right_rounded, color: s.onSurfaceVariant),
@@ -259,10 +331,12 @@ class _SetupScreenState extends State<SetupScreen> {
                     code: _code,
                     requireApproval: _requireApproval,
                     nonDisruptive: _nonDisruptive,
+                    extendedRange: _extendedRange,
                     rounds: _rounds,
                     onNewCode: () => setState(() => _code = _randomCode()),
                     onApproval: (v) => setState(() => _requireApproval = v),
                     onNonDisruptive: (v) => setState(() => _nonDisruptive = v),
+                    onExtendedRange: (v) => setState(() => _extendedRange = v),
                     onRounds: (v) => setState(() => _rounds = v),
                   ),
                 ],
@@ -319,20 +393,24 @@ class _Advanced extends StatelessWidget {
     required this.code,
     required this.requireApproval,
     required this.nonDisruptive,
+    required this.extendedRange,
     required this.rounds,
     required this.onNewCode,
     required this.onApproval,
     required this.onNonDisruptive,
+    required this.onExtendedRange,
     required this.onRounds,
   });
 
   final String code;
   final bool requireApproval;
   final bool nonDisruptive;
+  final bool extendedRange;
   final int rounds;
   final VoidCallback onNewCode;
   final ValueChanged<bool> onApproval;
   final ValueChanged<bool> onNonDisruptive;
+  final ValueChanged<bool> onExtendedRange;
   final ValueChanged<int> onRounds;
 
   @override
@@ -344,7 +422,7 @@ class _Advanced extends StatelessWidget {
         child: ExpansionTile(
           leading: const Icon(Icons.tune_rounded),
           title: const Text('Advanced options'),
-          subtitle: Text('Pairing code, approvals, radio', style: text.bodySmall),
+          subtitle: Text('Pairing code, approvals, range, radio', style: text.bodySmall),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           children: [
             ListTile(
@@ -362,6 +440,14 @@ class _Advanced extends StatelessWidget {
               subtitle: const Text('Recommended'),
               value: requireApproval,
               onChanged: onApproval,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Extended range (multi-hop)'),
+              subtitle: const Text('Phones out of range reach the group through the phones in between. '
+                  'The QR code carries this; set it here too when joining by typing the code.'),
+              value: extendedRange,
+              onChanged: onExtendedRange,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -434,6 +520,79 @@ class _CodeSheetState extends State<_CodeSheet> {
         ),
         const SizedBox(height: 16),
         FilledButton(onPressed: _ok ? () => Navigator.pop(context, _c.text) : null, child: const Text('Join')),
+      ]),
+    );
+  }
+}
+
+/// Persistent groups: the saved group, one tap to rejoin it, and the "open straight into it" switch that turns spare
+/// phones on chargers into a standing cluster.
+class SavedGroupCard extends StatelessWidget {
+  const SavedGroupCard({
+    super.key,
+    required this.group,
+    required this.countdown,
+    required this.enabled,
+    required this.onRejoin,
+    required this.onCancel,
+    required this.onAutoRejoin,
+    required this.onForget,
+  });
+
+  final SavedGroup group;
+
+  /// Seconds until the automatic rejoin; 0 when none is pending.
+  final int countdown;
+  final bool enabled;
+  final VoidCallback onRejoin;
+  final VoidCallback onCancel;
+  final ValueChanged<bool> onAutoRejoin;
+  final VoidCallback onForget;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final s = Theme.of(context).colorScheme;
+    final details = [
+      group.isCoordinator ? 'this phone coordinates' : 'this phone joins',
+      'code ${group.maskedCode}',
+      if (group.extendedRange) 'extended range',
+    ].join(' · ');
+    return AppCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(Icons.bookmark_rounded, color: s.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(group.title, style: text.titleSmall),
+              const SizedBox(height: 2),
+              Text(details, style: text.bodySmall),
+            ]),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        if (countdown > 0)
+          Row(children: [
+            Expanded(child: Text('Opening the group in $countdown s…', style: text.bodyMedium)),
+            TextButton(onPressed: onCancel, child: const Text('Cancel')),
+          ])
+        else
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            FilledButton.icon(
+              onPressed: enabled ? onRejoin : null,
+              icon: const Icon(Icons.replay_rounded),
+              label: Text(group.isCoordinator ? 'Restart the group' : 'Rejoin'),
+            ),
+            TextButton(onPressed: onForget, child: const Text('Forget')),
+          ]),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: group.autoRejoin,
+          onChanged: onAutoRejoin,
+          title: const Text('Open straight into this group'),
+          subtitle: const Text('For spare phones kept on a charger: the app rejoins by itself when it opens.'),
+        ),
       ]),
     );
   }
