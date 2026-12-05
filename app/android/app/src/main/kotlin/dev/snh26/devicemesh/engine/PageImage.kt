@@ -77,6 +77,27 @@ object PageImage {
      * Activity export: a text file (CSV or TXT) into Downloads/PhoneNix (Android 10+: MediaStore, no permission needed).
      * Returns null when saved, otherwise the reason.
      */
+    /** Files already copied to Downloads, so opening and then sharing a PDF doesn't save it twice. */
+    private val published = java.util.concurrent.ConcurrentHashMap<String, android.net.Uri>()
+
+    /**
+     * Copies [file] into Downloads/PhoneNix (once) and returns its content URI, which other apps can be given to open
+     * or share it. Android 10+ (MediaStore, no permission needed).
+     */
+    fun publish(ctx: Context, file: File, mime: String): android.net.Uri {
+        published[file.path]?.let { return it }
+        check(Build.VERSION.SDK_INT >= 29) { "saving needs Android 10 or newer" }
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/PhoneNix")
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("could not save")
+        ctx.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } ?: error("could not save")
+        published[file.path] = uri
+        return uri
+    }
+
     fun saveToDownloads(ctx: Context, name: String, mime: String, text: String): String? {
         if (Build.VERSION.SDK_INT < 29) return "saving needs Android 10 or newer: use Share instead"
         val values = ContentValues().apply {

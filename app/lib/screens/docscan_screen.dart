@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../engine/jobs.dart';
@@ -19,6 +20,8 @@ import 'tabs/activity_tab.dart' show AppThemeMono;
 /// - One page: cut into strips; each strip appears over the photo as its phone returns it.
 /// - Several pages: each phone cleans whole pages; each page lights up with its phone's colour.
 /// - "This phone only" runs the same scan here alone, so the two times can be compared honestly.
+/// - "Searchable PDF": then the text on every page is read (text recognition, one page per phone at a time) and the
+///   pages become one PDF whose text can be searched, selected and copied.
 class DocScanScreen extends StatefulWidget {
   const DocScanScreen({super.key, required this.engine, this.simulated = false});
 
@@ -48,15 +51,19 @@ class _Page {
   final int height;
   _Piece? scan; // pages mode: the whole scanned page
   String? path; // the PNG once the job is done
+  String? reader; // the phone that read its text (searchable PDF)
 }
 
 /// One finished run this session, for the mesh vs this-phone comparison.
 class _Run {
-  const _Run(this.pages, this.thisPhone, this.ms, this.phones);
+  _Run(this.pages, this.thisPhone, this.ms, this.phones);
   final int pages;
   final bool thisPhone;
   final int ms;
   final int phones;
+
+  /// Searchable PDF runs: the whole wait (scan + text + PDF), once it's known.
+  int? totalMs;
 }
 
 class _DocScanScreenState extends State<DocScanScreen> {
@@ -75,6 +82,13 @@ class _DocScanScreenState extends State<DocScanScreen> {
   bool _showScan = true;
   bool _showOwners = true;
   bool _saved = false;
+
+  /// Step two: read the text and make one searchable PDF.
+  bool _searchable = true;
+  String? _ocrJobId;
+  int _ocrTotal = 0;
+  int _ocrRead = 0;
+  DocPdfReady? _pdf;
 
   /// Where the next scan runs. The last picked photos are kept, so the same pages can be run both ways.
   bool _thisPhoneOnly = false;
@@ -105,6 +119,10 @@ class _DocScanScreenState extends State<DocScanScreen> {
     _pages = [];
     _counts.clear();
     _received = 0;
+    _ocrJobId = null;
+    _ocrTotal = 0;
+    _ocrRead = 0;
+    _pdf = null;
   }
 
   void _onEvent(JobEvent e) {
@@ -119,6 +137,23 @@ class _DocScanScreenState extends State<DocScanScreen> {
         });
       case JobStarted(kind: DocScanScreen.kind) when e.jobId == _jobId:
         setState(() => _total = e.total);
+      case JobStarted(kind: 'ocr') when _done?.searchable == true && _ocrJobId == null:
+        setState(() {
+          _ocrJobId = e.jobId;
+          _ocrTotal = e.total;
+        });
+      case TaskDone() when e.jobId == _ocrJobId && _ocrJobId != null:
+        setState(() {
+          _ocrRead++;
+          if (e.taskId < _pages.length) _pages[e.taskId].reader = e.phone;
+        });
+      case DocPdfReady() when e.jobId == _jobId:
+        setState(() {
+          _pdf = e;
+          if (_runs.isNotEmpty) _runs.first.totalMs = e.totalMs;
+        });
+      case JobFailed() when e.jobId == _ocrJobId && _ocrJobId != null:
+        setState(() => _error = 'Reading the text failed: ${e.message}');
       case TaskDone(pixels: final px?) when e.jobId == _jobId:
         ui.decodeImageFromPixels(grayRgba(px), e.w!, e.h!, ui.PixelFormat.rgba8888, (img) {
           if (!mounted || e.jobId != _jobId) return img.dispose();
@@ -180,7 +215,28 @@ class _DocScanScreenState extends State<DocScanScreen> {
       _showScan = true;
       _preparing = true;
     });
-    await widget.engine.docScanJob(paths, thisPhoneOnly: _thisPhoneOnly);
+    await widget.engine.docScanJob(paths, thisPhoneOnly: _thisPhoneOnly, searchable: _searchable);
+  }
+
+  /// The PDF to every phone in the group (group chat, multi-hop): nobody needs internet or a cable.
+  Future<void> _sendToGroup() async {
+    final pdf = _pdf;
+    if (pdf == null) return;
+    final error = await widget.engine.sendFile(pdf.pdf, name: pdf.pdf.split('/').last, mime: 'application/pdf');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(error == null ? 'Sent to the group chat' : 'Not sent: $error')));
+  }
+
+  Future<void> _file(bool share) async {
+    final pdf = _pdf;
+    if (pdf == null) return;
+    final error = share
+        ? await widget.engine.shareFile(pdf.pdf, 'application/pdf', title: 'Send the scan')
+        : await widget.engine.openFile(pdf.pdf, 'application/pdf');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(error == null ? 'Saved in Download/PhoneNix' : 'Couldn\'t ${share ? 'share' : 'open'} it: $error')));
   }
 
   Future<void> _saveAll() async {
@@ -214,11 +270,17 @@ class _DocScanScreenState extends State<DocScanScreen> {
         ];
         // A worker phone doesn't see the roster's abilities; the coordinator checks when the job arrives.
         final isCoordinator = state?.role == MeshRole.coordinator;
-        final running = _preparing || (_jobId != null && _done == null && _error == null);
+        final reading = _done != null && _done!.searchable && _pdf == null && _error == null;
+        final running = _preparing || (_jobId != null && _done == null && _error == null) || reading;
         final idle = state?.busy == null && !running;
         final unit = _strips ? 'strip' : 'page';
         final status = _error != null
             ? 'Failed'
+            : reading
+                ? 'Reading the text… $_ocrRead of ${_ocrTotal == 0 ? _pages.length : _ocrTotal} pages'
+            : _pdf != null
+                ? 'Searchable PDF ready: ${plural(_pdf!.pages, 'page')} in ${(_pdf!.totalMs / 1000).toStringAsFixed(1)} s · '
+                    '${_pdf!.thisPhoneOnly ? 'this phone only' : '${plural(_pdf!.phones, 'phone')} read text'}'
             : _done != null
                 ? 'Done: ${plural(_pages.length, 'page')} in ${(_done!.ms / 1000).toStringAsFixed(1)} s · '
                     '${_done!.thisPhoneOnly ? 'this phone only' : '${plural(_counts.length, 'phone')} worked'}'
@@ -275,6 +337,14 @@ class _DocScanScreenState extends State<DocScanScreen> {
               showSelectedIcon: false,
               onSelectionChanged: idle ? (v) => setState(() => _thisPhoneOnly = v.first) : null,
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.text_snippet_outlined),
+              title: const Text('Make a searchable PDF'),
+              subtitle: const Text('Also reads the text on every page, so you can search and copy it'),
+              value: _searchable,
+              onChanged: idle ? (v) => setState(() => _searchable = v) : null,
+            ),
             const SizedBox(height: 14),
             if (_strips && _pages.isNotEmpty)
               _StripView(page: _pages.first, strips: _stripPieces, showScan: _showScan, showOwners: _showOwners)
@@ -327,6 +397,10 @@ class _DocScanScreenState extends State<DocScanScreen> {
                 label: Text(_done!.thisPhoneOnly ? 'Scan the same pages on the mesh' : 'Scan the same pages on this phone only'),
               ),
             ],
+            if (_pdf != null) ...[
+              const SizedBox(height: 12),
+              _PdfCard(pdf: _pdf!, onOpen: () => _file(false), onShare: () => _file(true), onSendToGroup: _sendToGroup),
+            ],
             if (_runs.isNotEmpty) ...[
               const SectionHeader('This session'),
               _RunsCard(runs: _runs, simulated: widget.simulated),
@@ -338,8 +412,8 @@ class _DocScanScreenState extends State<DocScanScreen> {
             const SizedBox(height: 16),
             JobTaskChart(
               log: widget.engine.tasks,
-              kinds: const {DocScanScreen.kind},
-              label: (sp) => '${_strips ? 'Strip' : 'Page'} ${sp.task + 1}',
+              kinds: const {DocScanScreen.kind, 'ocr'},
+              label: (sp) => sp.kind == 'ocr' ? 'Text p.${sp.task + 1}' : '${_strips ? 'Strip' : 'Page'} ${sp.task + 1}',
             ),
             const SizedBox(height: 8),
             SwitchListTile(
@@ -502,7 +576,9 @@ class _PagesGrid extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
-                                p.scan == null ? '${i + 1}' : '${i + 1} · ${p.scan!.phone}',
+                                p.scan == null
+                                    ? '${i + 1}'
+                                    : '${i + 1} · ${p.scan!.phone}${p.reader == null ? '' : ' · text: ${p.reader}'}',
                                 overflow: TextOverflow.ellipsis,
                                 style: text.labelSmall?.copyWith(color: Colors.white),
                               ),
@@ -602,7 +678,11 @@ class _RunsCard extends StatelessWidget {
                     '${plural(r.pages, 'page')} · ${r.thisPhone ? 'this phone only' : 'mesh, ${plural(r.phones, 'phone')} with the plugin'}',
                     style: text.bodyMedium),
               ),
-              Text('${(r.ms / 1000).toStringAsFixed(1)} s', style: AppThemeMono.of(context)),
+              Text(
+                  r.totalMs == null
+                      ? '${(r.ms / 1000).toStringAsFixed(1)} s'
+                      : '${(r.ms / 1000).toStringAsFixed(1)} s · PDF ${(r.totalMs! / 1000).toStringAsFixed(1)} s',
+                  style: AppThemeMono.of(context)),
             ]),
           ),
         Text(
@@ -612,6 +692,67 @@ class _RunsCard extends StatelessWidget {
                   'give it more to share.',
           style: text.bodySmall,
         ),
+      ]),
+    );
+  }
+}
+
+/// The searchable PDF: what's in it, open or send it, and the start of the text that was read.
+class _PdfCard extends StatelessWidget {
+  const _PdfCard({required this.pdf, required this.onOpen, required this.onShare, required this.onSendToGroup});
+
+  final DocPdfReady pdf;
+  final VoidCallback onOpen;
+  final VoidCallback onShare;
+  final VoidCallback onSendToGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final s = Theme.of(context).colorScheme;
+    return AppCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(Icons.picture_as_pdf_rounded, color: s.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('Searchable PDF · ${plural(pdf.pages, 'page')} · ${plural(pdf.words, 'word')} · ${pdf.kb} KB',
+                style: text.titleSmall),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text(
+          'Text read in ${(pdf.ocrMs / 1000).toStringAsFixed(1)} s'
+          '${pdf.failed > 0 ? ' · ${plural(pdf.failed, 'page')} without text' : ''}',
+          style: text.bodySmall,
+        ),
+        if (pdf.preview.trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 160),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: s.surfaceContainerHighest, borderRadius: BorderRadius.circular(10)),
+            child: SingleChildScrollView(child: Text(pdf.preview, style: AppThemeMono.of(context))),
+          ),
+        ],
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.icon(onPressed: onOpen, icon: const Icon(Icons.open_in_new_rounded), label: const Text('Open PDF')),
+          FilledButton.tonalIcon(onPressed: onShare, icon: const Icon(Icons.share_rounded), label: const Text('Share')),
+          FilledButton.tonalIcon(
+              onPressed: onSendToGroup, icon: const Icon(Icons.forum_outlined), label: const Text('Send to group')),
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: await File(pdf.txt).readAsString()));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Text copied')));
+              }
+            },
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('Copy text'),
+          ),
+        ]),
       ]),
     );
   }

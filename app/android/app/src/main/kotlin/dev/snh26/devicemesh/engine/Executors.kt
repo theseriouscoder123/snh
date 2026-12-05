@@ -14,6 +14,7 @@ import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.HashTileExecutor
 import dev.snh26.mesh.job.Interpreter
 import dev.snh26.mesh.job.Mandelbrot
+import dev.snh26.mesh.job.Ocr
 import dev.snh26.mesh.job.PhotoAnalysis
 import dev.snh26.mesh.job.PhotoLabel
 import dev.snh26.mesh.job.PhotoResult
@@ -61,6 +62,7 @@ class Executors(private val ctx: Context, rounds: Int) {
         put(TaskKinds.MANDELBROT, TaskExecutor { withContext(Dispatchers.Default) { Mandelbrot.executor.execute(it) } })
         put(TaskKinds.FETCH, Gateway.executor(::httpGet))
         put(TaskKinds.LABEL, TaskExecutor { analyzePhoto(it) })
+        put(Ocr.KIND, TaskExecutor { readText(it) })
         put(Interpreter.LISTEN, Interpreter.listenExecutor(speech::record, clock))
         val stt = Interpreter.sttExecutor(speech::recognize, clock)
         val tr = Interpreter.translateExecutor(speech::translate, clock)
@@ -79,7 +81,10 @@ class Executors(private val ctx: Context, rounds: Int) {
     fun kinds(): List<String> = buildList {
         add(TaskKinds.HASH)
         add(TaskKinds.MANDELBROT)
-        if (mlKitReady) add(TaskKinds.LABEL)
+        if (mlKitReady) {
+            add(TaskKinds.LABEL)
+            add(Ocr.KIND)
+        }
         if (hasInternet(ctx)) add(TaskKinds.FETCH)
         addAll(speech.kinds())
         addAll(sensors.kinds())
@@ -119,6 +124,23 @@ class Executors(private val ctx: Context, rounds: Int) {
             PhotoResult(emptyList(), "", (System.nanoTime() - t0) / 1_000_000, error = e.message ?: e.javaClass.simpleName)
         }
         PhotoAnalysis.encode(result)
+    }
+
+    /** Document scanner step two: every line of text on a scanned page, with its box (for the searchable PDF). */
+    private suspend fun readText(png: ByteArray): ByteArray = withContext(Dispatchers.Default) {
+        val t0 = System.nanoTime()
+        val ms = { (System.nanoTime() - t0) / 1_000_000 }
+        val page = try {
+            val bmp = BitmapFactory.decodeByteArray(png, 0, png.size) ?: error("not an image")
+            val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
+            val lines = text.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+                l.boundingBox?.let { b -> Ocr.Line(l.text, b.left, b.top, b.right, b.bottom) }
+            }
+            Ocr.PageText(bmp.width, bmp.height, lines, ms())
+        } catch (e: Exception) {
+            Ocr.PageText(0, 0, emptyList(), ms(), error = e.message ?: e.javaClass.simpleName)
+        }
+        Ocr.encode(page)
     }
 
     /** A photo ready for the radio: JPEG bytes, faces blurred in it, which detector looked ("mlkit", "android", "off"). */

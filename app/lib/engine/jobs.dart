@@ -63,6 +63,22 @@ sealed class JobEvent {
           ms: (m['ms'] as num?)?.toInt() ?? 0,
           thisPhoneOnly: m['thisPhoneOnly'] as bool? ?? false,
           phones: (m['phones'] as num?)?.toInt() ?? 1,
+          searchable: m['searchable'] as bool? ?? false,
+        );
+      case 'docpdf':
+        return DocPdfReady(
+          jobId,
+          pdf: m['pdf'] as String,
+          txt: m['txt'] as String,
+          pages: (m['pages'] as num?)?.toInt() ?? 0,
+          words: (m['words'] as num?)?.toInt() ?? 0,
+          failed: (m['failed'] as num?)?.toInt() ?? 0,
+          ocrMs: (m['ocrMs'] as num?)?.toInt() ?? 0,
+          totalMs: (m['totalMs'] as num?)?.toInt() ?? 0,
+          kb: (m['kb'] as num?)?.toInt() ?? 0,
+          thisPhoneOnly: m['thisPhoneOnly'] as bool? ?? false,
+          phones: (m['phones'] as num?)?.toInt() ?? 1,
+          preview: m['preview'] as String? ?? '',
         );
     }
     return null;
@@ -411,7 +427,12 @@ class DocScanPrepared extends JobEvent {
 /// Document scanner: the finished black-and-white pages as PNGs in the app's cache.
 class DocScanFinished extends JobEvent {
   const DocScanFinished(super.jobId,
-      {required this.paths, required this.kb, required this.ms, required this.thisPhoneOnly, required this.phones});
+      {required this.paths,
+      required this.kb,
+      required this.ms,
+      required this.thisPhoneOnly,
+      required this.phones,
+      this.searchable = false});
   final List<String> paths;
   final int kb;
   final int ms;
@@ -419,6 +440,42 @@ class DocScanFinished extends JobEvent {
 
   /// Phones that had the plugin when the job started (1 for a this-phone-only run).
   final int phones;
+
+  /// Text recognition follows (step two), ending in a [DocPdfReady].
+  final bool searchable;
+}
+
+/// Document scanner step two: text read on every page (shared out page by page), one searchable PDF and a .txt.
+class DocPdfReady extends JobEvent {
+  const DocPdfReady(super.jobId,
+      {required this.pdf,
+      required this.txt,
+      required this.pages,
+      required this.words,
+      required this.failed,
+      required this.ocrMs,
+      required this.totalMs,
+      required this.kb,
+      required this.thisPhoneOnly,
+      required this.phones,
+      required this.preview});
+  final String pdf;
+  final String txt;
+  final int pages;
+  final int words;
+
+  /// Pages where recognition failed (they are in the PDF as images only).
+  final int failed;
+
+  /// Text recognition only; [totalMs] = scan + recognition + writing the PDF (the whole wait).
+  final int ocrMs;
+  final int totalMs;
+  final int kb;
+  final bool thisPhoneOnly;
+  final int phones;
+
+  /// The start of the recognised text.
+  final String preview;
 }
 
 /// Grey pixels (one byte each) as RGBA, for decodeImageFromPixels.
@@ -528,6 +585,7 @@ class JobHistory extends ChangeNotifier {
       case TriageReport():
       case DocScanPrepared():
       case DocScanFinished():
+      case DocPdfReady():
         return; // too frequent / shown on their own screens
     }
     notifyListeners();
@@ -546,6 +604,7 @@ String kindLabel(String kind) => switch (kind) {
       'mandelbrot' => 'Mesh fractal',
       'fetch' => 'Shared internet',
       'label' => 'Photo triage',
+      'ocr' => 'Text recognition',
       'interpreter' => 'Live interpreter',
       'hash' => 'Benchmark',
       _ when kind.startsWith('plugin.') => 'Plugin: ${kind.substring(7)}',
