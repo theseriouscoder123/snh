@@ -20,7 +20,7 @@ Add a row **the moment** something is introduced.
 | AndroidX Core | 1.18.0 | Notifications, permissions, foreground service helpers | Apache-2.0 | app |
 | Google Play services Nearby Connections | 19.5.1 | Phone-to-phone transport | Android SDK license (proprietary, free) | app |
 | ML Kit Image Labeling (on-device, bundled model) | 17.0.9 | Use case E: photo labels | ML Kit Terms of Service (free) | app |
-| ML Kit Text Recognition v2, Latin (on-device, bundled model) | 16.0.1 | Use case E: text in photos | ML Kit Terms of Service (free) | app |
+| ML Kit Text Recognition v2, Latin (on-device, bundled model) | 16.0.1 | Use case E: text in photos; document scanner `ocr` tasks for the searchable PDF | ML Kit Terms of Service (free) | app |
 | ML Kit Face Detection via Google Play services (`play-services-mlkit-face-detection`; model downloaded by Play services) | 17.1.0 | Feature #4: find faces so they are pixelated on the sending phone before a photo goes on the radio. Fallback when the model isn't available: Android's built-in `android.media.FaceDetector` (part of the OS, no library) | ML Kit Terms of Service (free) | app |
 | kotlinx-coroutines-play-services | 1.11.0 | `Task.await()` for Nearby / ML Kit calls | Apache-2.0 | app |
 | image_picker (Flutter plugin) | 1.2.4 | Use case E: pick photos / take a photo | BSD-3-Clause | app |
@@ -49,5 +49,7 @@ Add a row **the moment** something is introduced.
 | AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle) | 1.7.0 | Feature #6: remote camera and synced capture (one photo per request, camera closed right after) | Apache-2.0 | app |
 | AndroidX Lifecycle Process (`ProcessLifecycleOwner`) | 2.11.1 | Feature #6: lets the engine bind the camera to the app's foreground lifetime | Apache-2.0 | app |
 | Android MediaStore, ExifInterface (platform APIs) | Android 10+ / 8+ | Document scanner: turns the photo upright (EXIF) and saves scans to Pictures/PhoneNix; activity export to Downloads/PhoneNix (no storage permission) | Platform API | app |
+| Android PdfDocument (platform API) | Android 8+ | Document scanner step two: writes the searchable PDF (scanned page + invisible text layer) | Platform API | app |
+| Android MediaPlayer + Storage Access Framework picker (platform APIs) | Android 8+ | Synced speakers: plays the shared track and lets the coordinator choose an audio file (no storage permission) | Platform API | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |
 

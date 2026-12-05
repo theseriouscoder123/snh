@@ -54,8 +54,14 @@ field surveys, treks, classrooms and events.
 | 8 | **Live task chart + "Why this phone?"** | Every task on a timeline per phone; tap one to see why the scheduler picked that phone |
 | 9 | **Trust controls** | Battery floor, charging-only, CPU cap, thermal back-off, a "mesh is using your mic/camera" bar, a log of what ran on this phone, remove/ban a phone |
 | 10 | **Relay: one bar of signal** | A check-in or SOS from any phone goes out as a **real SMS** from whichever phone has mobile signal. If that phone loses signal, another one takes over. The group's last positions are shared |
+| 11 | **Searchable PDF from the scanner** | After the scan, the text on every page is read with on-device ML Kit, **one page per phone**, and the pages become one PDF you can search, select and copy (an invisible text layer over each scanned page), plus a .txt |
+| 12 | **Extended range (multi-hop)** | Phones out of the coordinator's radio range reach the group **through the phones in between**. The Mesh tab shows every phone, how many hops away and through whom. Relay check-ins and SOS hop in too |
+| 13 | **Offline group chat and files** | Messages, photos, videos and PDFs to the whole group, no internet. Each message shows its route ("2 hops · via Sim-Fast") |
+| 14 | **Saved groups** | The phone remembers its group: rejoin in one tap, or let spare phones on chargers **open straight into it**, a standing cluster from old phones |
+| 15 | **Synced speakers** | Every phone plays the same track at the same moment on a group clock learnt over the mesh, and corrects itself every second. Each phone shows how far it is from the plan. Built-in metronome or any audio file |
 
 Plus a **simulator mode** ("Try the simulator") that runs the same engine with three simulated phones on one device,
+and a fourth, Sim-Far, that is out of the coordinator's range and reachable only in hops,
 so the app can be explored without several phones. Every simulator screen carries a **SIMULATED** banner, and simulated
 phones never send real SMS.
 
@@ -142,8 +148,10 @@ sequenceDiagram
 | Gateway abuse | Typed requests, allow-listed HTTPS hosts, no redirects, size cap |
 | A phone working against its owner's wishes | Trust controls are checked on the phone itself; the coordinator only sees "paused" and the reason |
 | Data left on phones | Workers delete results on JobDone and drop queued work when the coordinator leaves |
+| Outsiders on hop links (extended range) | Each hop link derives its own AES-GCM key from the pairing code and both phones' nonces, and counts only after the other phone's sealed hello decrypts. A wrong code gets no link and hears nothing |
+| Saved group code | Kept only in the app's private storage, never logged or sent; the screen shows the last two digits; one tap to forget |
 
-Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-001 to D-021).
+Design decisions and trade-offs are logged in [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-001 to D-028).
 
 ## 4. Results
 
@@ -217,7 +225,17 @@ as soon as one did.
 reflected frame rejected; a wrong code is told once and stops retrying; a jittery phone that a fixed detector would falsely
 declare dead is kept, while a real death is still caught.
 
-**Tests:** 136 engine tests (JVM) and 62 Dart tests, all passing.
+**Multi-hop** (`env=fake`, `HopTest`): a phone out of the coordinator's range chatted both ways in **2 hops** through the
+phone in between, and its SOS reached the group's outbox; a message walked a line of 4 phones one hop at a time; a loop
+delivered once; a phone with the wrong pairing code got no link and heard nothing. Control: without extended range the
+far phone is unreachable.
+
+**Synced speakers** (`env=fake`, `SpeakerTest`): with phone clocks up to 412 s apart and 40 ± 10 ms links, every phone,
+including one 2 hops away, estimated the coordinator's clock within its stated error bound (and within 25 ms).
+
+**Searchable PDF** (`env=fake`, `OcrTest`): pages are read in parallel only by phones with the text model and come back in order.
+
+**Tests:** 152 engine tests (JVM) and 73 Dart tests, all passing.
 
 ## 5. Build and run
 
@@ -275,7 +293,9 @@ them (`tools/bench_summary.py`). Note whether any phone is on wireless adb: in t
 - **Tested on 3 phones.** Larger meshes are simulated only. Simulator phones share one CPU, so their timings are illustrative.
 - **Android only**, needs Google Play services (Nearby), and the APKs are large (~150–165 MB per CPU type) because the
   speech and ML models are bundled for offline use.
-- Results live in memory; nothing is persisted after a session.
+- Results live in memory; only the last group's settings are kept between sessions (to rejoin it).
+- **Synced speakers** measure each player's position against the plan; each phone's speaker output delay is not included
+  (Android does not report it reliably).
 
 ## 7. Third-party technology and AI disclosure
 

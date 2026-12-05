@@ -4,6 +4,87 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-028 — Synced speakers: one group clock over the mesh, players that correct themselves
+**Date:** 5 Dec 2026
+**Decision:** Every phone plays the same track at the same moment. The coordinator's steady clock (Android
+`elapsedRealtime`, which never jumps) is the group clock. Every other phone keeps asking it the time over the multi-hop
+layer (five quick questions, then one every 3 s) and estimates the offset with **Cristian's algorithm**, keeping the
+answer with the shortest round trip (its error is at most half that round trip, which the screen shows as "clock ±N ms").
+The coordinator sends the track once (TRACK packet, up to 8 MB), then a **play plan**: "start track X at group time T,
+1.5 s from now". Each phone converts T to its own clock, starts its `MediaPlayer` then, and every second compares where
+the player is with where the plan says it should be, **seeking when it is more than 40 ms off**. Each phone reports
+that number to the coordinator, which lists it per phone.
+**Why:** No internet and no shared clock on the phones, so the mesh has to supply one. Cristian's algorithm is the
+simplest method that gives a stated error bound. A built-in **metronome track** (generated WAV, no file needed) makes
+any timing difference between phones easy to hear.
+**Measurement note:** the number shown is the player's reported position against the plan. It does not include each
+phone's speaker output delay, which Android does not report reliably.
+**Tests:** `SpeakerTest` (`env=fake`): clock-sync maths; three phones with clocks up to 412 s apart, including one two
+hops away, all estimate the coordinator's clock within their stated bound; the play plan (start, loop, end); the
+metronome clicks every 500 ms.
+
+## D-027 — Persistent groups: rejoin the same group without a code, and spare phones that form a standing cluster
+**Date:** 5 Dec 2026
+**Decision:** Every real (never simulated) group a phone starts or joins is remembered: pairing code, role, the
+coordinator's name, extended range and approval. The start screen shows it with **Rejoin / Restart the group** and
+**Forget**, plus **Open straight into this group**: the app then rejoins by itself when it opens, after a 3 s countdown
+that can be cancelled. A coordinator that restarts with the saved code is found again by every phone that saved it;
+workers already rediscover and take over by themselves (feature #3), so a drawer of old phones on chargers re-forms its
+cluster. Combine with the trust controls' *charging only* to use spare phones only while they charge.
+**Why storing the code is acceptable:** it lives only in the app's private storage on that phone (like the Relay number),
+is never logged or sent, the screen shows only its last two digits, and it is one tap to forget. Anyone holding it could
+already join from the QR code, so keeping it does not widen who can join.
+**Tests:** `saved_group_test.dart` (round trip, malformed data ignored, masking, same group keeps the auto-rejoin choice)
+and the start-screen layout test with a saved group.
+
+## D-026 — Offline group chat and file sharing on the multi-hop layer
+**Date:** 5 Dec 2026
+**Decision:** A Group chat screen on every phone: text messages and files (photos, videos, PDFs, up to 8 MB) to everyone
+in the group. Each message shows who sent it, how many hops it travelled and which phones passed it on
+("Sim-Far · 2 hops · via Sim-Fast"). Received files are saved in the app's own storage and opened or shared from the chat
+(share sheet, nothing sent without the user's tap). A searchable PDF from the scanner can be sent to the group in one tap.
+Chat and files from the last session are deleted when a new session starts (data minimisation). Nothing about message
+content is logged, only sizes and hop counts.
+**Simulator:** Sim-Far, out of the coordinator's range, answers chats and files with a message marked "(simulated user)",
+so the two-hop round trip is visible.
+
+## D-025 — Multi-hop (extended range): phones out of the coordinator's range reach the group through other phones
+**Date:** 5 Dec 2026
+**Decision:** An *Extended range* switch (Advanced, carried in the join QR code) lets the group reach beyond one radio
+range. Group packets (chat, files, Relay check-ins and SOS, presence, speaker clock) travel phone to phone:
+- **Routing:** controlled flooding with a unique id per packet (duplicates dropped), a hop limit (6) and the path so far
+  (never sent back to a phone already on it). Every phone sends a small "here" beacon every 5 s, which builds a table of
+  who is reachable, how many hops away and through which neighbour.
+- **Links:** packets ride on the existing coordinator links, plus **hop links** between phones: on Android, Nearby's
+  P2P_CLUSTER strategy, with every phone advertising as a relay and linking to up to 4 others (only one of two phones
+  opens a link, so pairs don't get two).
+- **Security:** a hop link derives its own AES-GCM key from the pairing code and both phones' fresh nonces, and counts
+  only after the other phone's sealed hello decrypts, which proves it knows the code. A phone with the wrong code gets no
+  link and hears nothing. Packets on coordinator links are accepted only from admitted phones.
+- **Relay over hops:** a phone with no link to the coordinator floods its check-in or SOS; the coordinator puts it in the
+  group's outbox and a phone with signal texts it.
+- **UI:** the Mesh tab shows *Group reach* (each phone, hops, via whom); a worker that is linked only through others is
+  told so on Home and on the Relay screen.
+**Status:** implemented and tested in simulation (`env=fake`, `HopTest`, 8 tests): a message walks a line of phones one
+hop at a time; loops deliver once; the hop limit and addressed packets stop where they should; a phone out of the
+coordinator's range chats both ways in 2 hops through the phone in between; its SOS lands in the group's outbox; a phone
+with the wrong code gets nothing; without extended range the far phone is cut off (control). The simulator includes
+Sim-Far, reachable only through Sim-Fast.
+
+## D-024 — Document scanner, step two: text recognition shared across phones and a searchable PDF
+**Date:** 5 Dec 2026
+**Decision:** After the scan, *Make a searchable PDF* (on by default) runs a second job: each page is a task of the new
+native kind `ocr` (ML Kit Latin text recognition), advertised only by phones whose model is ready, so pages are read in
+parallel. The PDF (Android `PdfDocument`) draws each scanned page and an **invisible text layer** on top, each line
+stretched to its box, so the PDF can be searched, selected and copied like a digital document. A `.txt` is written too.
+Open, share, copy the text, or send the PDF to the group chat.
+**Why:** a clean scan is an image; what people need from a stack of paper is text they can search and paste. Reading text
+is real compute per page, so it is exactly the kind of work the mesh should share.
+**Measurement:** `BENCH ocr_ms where=mesh|this_phone pages= words= failed= phones=` and
+`BENCH scan_pdf_ms ... scan_ms= ocr_ms= pdf_ms=`; the *This phone only* switch gives the baseline.
+**Tests:** `OcrTest` (`env=fake`): result round trip, plain-text page order, text placement, and capability routing
+(pages come back in order, a phone without the model gets none, and the mesh beats one phone).
+
 ## D-023 — After the 4 Dec phone check: close mesh, approval switch, permissions when needed, Document scanner plugin
 **Date:** 4 Dec 2026 (fixes and refinements from the participant's own check on the Pixel; Document scanner is a new
 plugin for feature #5, not a new feature)

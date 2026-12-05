@@ -433,3 +433,28 @@ request; the phone number never appears on the shared board.
   26,822 ms after posting (most of that is the wait for signal).
 
 **Real SMS: not yet tested** (needs two phones with SIMs and a receiving number; `docs/PHONE_TEST_4DEC.md` §12).
+
+## 5 Dec 2026 — searchable PDF, multi-hop, group chat, saved groups, synced speakers (simulated: `env=fake`)
+
+All numbers here are from FakeNetwork in virtual time. Nothing in this section was measured on phones.
+
+**Searchable PDF** (`OcrTest`, 4 tests): six pages shared across phones come back in page order; a phone without the text
+model gets no page; with 1.5 s per page (simulated), the mesh finished faster than one phone doing all six (6 × 1.5 s).
+Real runs log `BENCH ocr_ms where=mesh|this_phone` and `BENCH scan_pdf_ms`.
+
+**Multi-hop** (`HopTest`, 8 tests; links 40 ± 10 ms):
+- A, B, C, D in a line: D received A's message once, 3 hops, via C. A square with a diagonal delivered once to every phone
+  and the extra copies were dropped. A hop limit of 2 stopped the packet before the third phone. A packet for C stopped at C.
+- K (coordinator), B (in range), F (out of K's range): F linked to B and appeared at K as 2 hops via B, role "relay".
+  F → K and K → F chat both arrived with hops = 2. An SOS posted on F reached K's Relay outbox with from = F.
+- A phone with the wrong pairing code got no hop link, received nothing and was not listed as reachable.
+- Control: with extended range off, F was unreachable while chat inside the range still worked.
+
+**Synced speakers** (`SpeakerTest`, 4 tests): three phones with steady clocks 0, −73 s and +412 s apart, extended range,
+F two hops away. After 20 s every phone's estimate of the coordinator's clock was within its own error bound (half the
+best round trip) and within 25 ms. Real runs log `BENCH clock_offset_ms`, `BENCH speaker_start_late_ms` and
+`BENCH speaker_error_ms` (player position against the plan; speaker output delay not included).
+
+**Saved groups:** Dart unit tests only (`saved_group_test.dart`); no timing involved.
+
+**Totals:** 152 engine tests, 73 Dart tests, all passing.
