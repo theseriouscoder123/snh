@@ -1,5 +1,7 @@
 import 'package:devicemesh/engine/mesh_engine.dart';
 import 'package:devicemesh/engine/models.dart';
+import 'package:devicemesh/engine/saved_group.dart';
+import 'package:devicemesh/screens/chat_screen.dart';
 import 'package:devicemesh/screens/diagnostics_screen.dart';
 import 'package:devicemesh/screens/docscan_screen.dart';
 import 'package:devicemesh/screens/fractal_screen.dart';
@@ -13,6 +15,7 @@ import 'package:devicemesh/screens/sensing_screen.dart';
 import 'package:devicemesh/screens/trust_screen.dart';
 import 'package:devicemesh/screens/setup_screen.dart';
 import 'package:devicemesh/screens/shell.dart';
+import 'package:devicemesh/screens/speakers_screen.dart';
 import 'package:devicemesh/ui/app_prefs.dart';
 import 'package:devicemesh/ui/theme.dart';
 import 'package:flutter/material.dart';
@@ -55,6 +58,21 @@ void main() {
         const EventChannel('dev.snh26.devicemesh/jobs'), MockStreamHandler.inline(onListen: (_, sink) {
           jobsSink = sink;
         }));
+  });
+
+  // Synced speakers: the coordinator with a track playing and two phones reporting (one long name).
+  final speakerState = MeshState.fromJson({
+    'role': 'COORDINATOR',
+    'name': 'Pixel',
+    'simulated': true,
+    'speakers': {
+      'state': 'playing', 'synced': true, 'playing': true, 'errorMs': 3, 'seeks': 1,
+      'track': {'id': 'a1', 'name': 'Metronome (120 bpm)', 'durationMs': 30000, 'from': 'Pixel'},
+      'phones': [
+        {'name': 'Galaxy M04 with a long name', 'state': 'playing', 'errorMs': -12, 'syncBoundMs': 9, 'ageS': 1},
+        {'name': 'A31', 'state': 'playing', 'errorMs': 61, 'syncBoundMs': 22, 'ageS': 1},
+      ],
+    },
   });
 
   // Feature #10: every message state, positions, a long phone name and simulated signal switches.
@@ -163,7 +181,9 @@ void main() {
       });
 
       testWidgets('start screen lays out ($tag)', (tester) async {
-        final prefs = AppPrefs()..deviceName = 'Pixel';
+        final prefs = AppPrefs()
+          ..deviceName = 'Pixel'
+          ..savedGroup = const SavedGroup(code: '482913', role: MeshRole.coordinator, mesh: 'Pixel', extendedRange: true);
         await pump(tester, SetupScreen(engine: MeshEngine(), prefs: prefs), dark: dark, text: scale);
         await tester.pump(const Duration(milliseconds: 100));
         await tester.drag(find.byType(Scrollable).first, const Offset(0, -3000));
@@ -185,6 +205,9 @@ void main() {
           'trust': TrustScreen(engine: engine, initial: coordinator),
           'diagnostics': DiagnosticsScreen(engine: engine),
           'relay': RelayScreen(engine: engine, prefs: AppPrefs()..relayTo = '+91 98000 00000', simulated: true, initial: relayState),
+          'chat': ChatScreen(engine: engine),
+          'speakers': SpeakersScreen(engine: engine, initial: speakerState),
+          'speakers-worker': SpeakersScreen(engine: engine, initial: const MeshState()),
           'relay-empty': RelayScreen(engine: engine, prefs: AppPrefs(), initial: const MeshState()),
         };
         for (final MapEntry(key: name, value: page) in pages.entries) {

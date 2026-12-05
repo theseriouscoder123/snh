@@ -25,6 +25,9 @@ import dev.snh26.mesh.job.Sensing
 import dev.snh26.mesh.job.Stage
 import dev.snh26.mesh.job.FractalTile
 import dev.snh26.mesh.job.DocScan
+import dev.snh26.mesh.job.Ocr
+import dev.snh26.mesh.hop.HopHeader
+import dev.snh26.mesh.hop.HopKinds
 import dev.snh26.mesh.job.Gateway
 import dev.snh26.mesh.job.GatewayRequest
 import dev.snh26.mesh.job.Mandelbrot
@@ -76,7 +79,7 @@ object MeshEngine {
     private var transport: NearbyTransport? = null
     /** Simulator mode only: the in-process network the simulated phones live on. */
     private var simNet: FakeNetwork? = null
-    private var simWorkers: List<Worker> = emptyList()
+    private var simWorkers: List<MeshNode> = emptyList()
     /** "real" on a phone, "emulator" on an emulator, "sim" in simulator mode. Every BENCH line carries it. */
     private var env = "real"
     /** Nearby connection type for this session (A/B test, see NearbyTransport). On every BENCH line. */
@@ -93,8 +96,14 @@ object MeshEngine {
     /** Shown on the coordinator's screen so people can type it on their phones. Never logged. */
     private var pairingCode = ""
     private var requireApproval = false
+    /** Multi-hop: this session links through relays too (see mesh-core hop). Always on in the simulator. */
+    private var extendedRange = false
     private var rounds = 0
     private var executors: Executors? = null
+
+    /** Group chat and files (multi-hop), this session. */
+    private lateinit var chat: GroupChat
+    private lateinit var speakers: SpeakerPlayer
 
     /** Per-job events for Flutter (start / task / done / error). Set by MainActivity; called on the main thread. */
     @Volatile var jobSink: ((Map<String, Any?>) -> Unit)? = null
@@ -177,6 +186,8 @@ object MeshEngine {
             relayRadio = RelayRadio(app, ::log).also { it.start() }
             relaySender = prefs().getBoolean("relaySender", false)
         }
+        if (!::chat.isInitialized) chat = GroupChat(java.io.File(app.filesDir, "chat"))
+        if (!::speakers.isInitialized) speakers = SpeakerPlayer(java.io.File(app.filesDir, "speakers"), scope, { node }, { env }, ::log)
         if (!::plugins.isInitialized) {
             plugins = PluginShelf(java.io.File(app.filesDir, "plugins"), ::webRuntime, log = ::log)
             publisher = PluginPublisher(app)
@@ -236,8 +247,10 @@ object MeshEngine {
     fun start(
         role: Role, name: String, pairingCode: String, rounds: Int, requireApproval: Boolean, simulated: Boolean = false,
         nonDisruptive: Boolean = false,
+        extendedRange: Boolean = false,
     ) {
         if (this.role != null) return
+        this.extendedRange = extendedRange || simulated
         radio = if (nonDisruptive) "non_disruptive" else "balanced"
         this.role = role
         deviceName = name
@@ -255,12 +268,15 @@ object MeshEngine {
         eventsSeen = 0
         synchronized(timeline) { timeline.clear() }
         val secret = MeshSecret(pairingCode)
-        val config = MeshConfig(requireApproval = this.requireApproval)
+        val config = MeshConfig(requireApproval = this.requireApproval, extendedRange = this.extendedRange)
+        chat.clear()
+        speakers.clear()
         val ex = Executors(app, rounds)
         executors = ex
         ContextCompat.startForegroundService(app, Intent(app, MeshService::class.java))
-        log("SETUP role=$role name=$name rounds=$rounds approval=${this.requireApproval} env=$env radio=$radio")
-        note("info", if (simulated) "Simulator started: $SIM_PHONES simulated phones" else "Session started as ${role.name.lowercase()}")
+        log("SETUP role=$role name=$name rounds=$rounds approval=${this.requireApproval} env=$env radio=$radio extended_range=${this.extendedRange}")
+        note("info", if (simulated) "Simulator started: $SIM_PHONES simulated phones, plus ${SIM_FAR.name} out of range (reachable in hops)"
+            else "Session started as ${role.name.lowercase()}${if (this.extendedRange) ", extended range" else ""}")
         scope.launch {
             val t: Transport = if (simulated) {
                 // Links similar to the spike's measured real ones (RTT ~100-170 ms, 0.4-1.4 MB/s).
@@ -268,7 +284,7 @@ object MeshEngine {
                 simNet = net
                 net.node(name)
             } else {
-                NearbyTransport(app, name, ::log, nonDisruptive = nonDisruptive).also { transport = it }
+                NearbyTransport(app, name, ::log, nonDisruptive = nonDisruptive, extendedRange = this@MeshEngine.extendedRange).also { transport = it }
             }
             val n = MeshNode(
                 // Every task run here is logged (feature #9) and paced by the owner's CPU cap.
@@ -295,6 +311,7 @@ object MeshEngine {
                     log("MESH mesh_closed_by_coordinator")
                     note("warn", "The coordinator closed the mesh for everyone")
                 },
+                onHop = ::onHop,
             )
             node = n
             when (role) {
@@ -305,9 +322,19 @@ object MeshEngine {
         }
     }
 
-    /** Simulated phones: same executors, slowed down by a factor; one of them has "internet" (if this phone does). */
-    private fun startSimPhones(net: FakeNetwork, secret: MeshSecret, config: MeshConfig, ex: Executors): List<Worker> =
-        SIM_SPECS.map { spec ->
+    /**
+     * Simulated phones: same executors, slowed down by a factor; one of them has "internet" (if this phone does).
+     * Multi-hop: [SIM_FAR] is out of this phone's radio range (and of every simulated phone but Sim-Fast), so it can only
+     * reach the group by hopping through Sim-Fast. Its simulated user answers chat messages, so the round trip shows.
+     */
+    private fun startSimPhones(net: FakeNetwork, secret: MeshSecret, config: MeshConfig, ex: Executors): List<MeshNode> {
+        net.outOfRange(deviceName, SIM_FAR.name)
+        SIM_SPECS.filter { it.name != "Sim-Fast" }.forEach { net.outOfRange(it.name, SIM_FAR.name) }
+        return (SIM_SPECS + SIM_FAR).map { spec -> simPhone(net, secret, config, ex, spec) }
+    }
+
+    private fun simPhone(net: FakeNetwork, secret: MeshSecret, config: MeshConfig, ex: Executors, spec: SimSpec): MeshNode =
+        run {
             // Each simulated phone has its own (in-memory) plugins; it decides on offers by itself (see simOffer).
             val shelf = PluginShelf(null, { pkg -> SlowedExecutor(spec.slowdown, ::clock, webRuntime(pkg)) })
             val executors: Map<String, TaskExecutor> = shelf.withBuiltIns(ex.byKind.mapValues { (_, e) -> SlowedExecutor(spec.slowdown, ::clock, e) })
@@ -318,17 +345,28 @@ object MeshEngine {
                 Capabilities(spec.cores, spec.ramMb, hasCamera = true, hasMic = true, batteryPct = spec.battery,
                     charging = false, netType = "sim", kinds = kinds)
             }
-            Worker(net.node(spec.name), scope, secret, caps, executors, config, { log("SIM ${spec.name}: $it") }, ::clock)
-                .also { w ->
-                    w.onPluginOffer = { pkg, from -> simOffer(spec, shelf, pkg, from) }
-                    // Simulated SMS: takes a moment, "fails" without signal, and never sends anything.
-                    w.onRelaySend = { m ->
-                        delay(800)
-                        if (simSignal[spec.name] == true) { log("SIM ${spec.name}: relay_sms_simulated id=${m.id}"); null } else "no signal"
-                    }
-                    w.start()
-                }
+            lateinit var self: MeshNode
+            MeshNode(
+                net.node(spec.name), scope, secret, caps, executors, config, ::clock, "sim", { log("SIM ${spec.name}: $it") },
+                onPluginOffer = { pkg, from -> simOffer(spec, shelf, pkg, from) },
+                // Simulated SMS: takes a moment, "fails" without signal, and never sends anything.
+                smsSender = { m ->
+                    delay(800)
+                    if (simSignal[spec.name] == true) { log("SIM ${spec.name}: relay_sms_simulated id=${m.id}"); null } else "no signal"
+                },
+                onHop = { h, payload, hops -> if (spec === SIM_FAR) simFarAnswers(self, h, payload, hops) },
+            ).also { self = it; it.startWorker() }
         }
+
+    /** Sim-Far's simulated user acknowledges what reached it, so the two-hop round trip is visible. Says it's simulated. */
+    private fun simFarAnswers(far: MeshNode, h: HopHeader, payload: ByteArray, hops: Int) {
+        if (h.origin.startsWith("Sim-") || (h.kind != HopKinds.CHAT && h.kind != HopKinds.FILE)) return
+        val what = if (h.kind == HopKinds.FILE) "your file ${h.meta["name"] ?: ""} (${payload.size / 1024} KB)" else "your message"
+        scope.launch {
+            delay(1_200)
+            far.hopSend(HopKinds.CHAT, "(simulated user) Got $what, $hops hops away, via ${h.path.drop(1).joinToString(" > ").ifEmpty { "direct" }}.".encodeToByteArray())
+        }
+    }
 
     /** A simulated phone's "user": runs the same checks as a real phone, then accepts (or, on Sim-Slow, declines). */
     private fun simOffer(spec: SimSpec, shelf: PluginShelf, pkg: ByteArray, from: String) {
@@ -426,6 +464,7 @@ object MeshEngine {
 
     fun stop() {
         scope.coroutineContext.cancelChildren() // ends heartbeats, event collection and any running action
+        speakers.clear()
         transport?.stop()
         transport = null
         simNet = null
@@ -487,6 +526,8 @@ object MeshEngine {
         SimSpec("Sim-Mid", 1.5, 8, 4096, 64, internet = false),
         SimSpec("Sim-Slow", 4.0, 8, 4096, 41, internet = false, acceptsPlugins = false),
     )
+    /** Out of the coordinator's range: reachable only by hopping through Sim-Fast (see startSimPhones). */
+    private val SIM_FAR = SimSpec("Sim-Far", 1.5, 4, 3072, 57, internet = false, acceptsPlugins = false)
     private val SIM_PHONES get() = SIM_SPECS.size
 
     private fun action(label: String, block: suspend Coordinator.() -> Unit) {
@@ -596,6 +637,58 @@ object MeshEngine {
         }
     }
 
+    // ---------------- Multi-hop: group chat and files ----------------
+
+    /** A group packet for this phone (mesh thread). */
+    private fun onHop(h: HopHeader, payload: ByteArray, hops: Int) {
+        if (speakers.onPacket(h, payload)) return
+        if (!chat.receive(h, payload, hops)) return
+        log("MESH hop_delivered kind=${h.kind} from=${h.origin} hops=$hops bytes=${payload.size}")
+        if (h.kind == HopKinds.FILE) note("info", "${h.origin} shared a file (${payload.size / 1024} KB, $hops ${if (hops == 1) "hop" else "hops"})")
+    }
+
+    // ---------- Synced speakers (see SpeakerPlayer) ----------
+
+    /** Coordinator: shares a track (null path = the built-in metronome). Null when shared, otherwise why not. */
+    suspend fun speakerLoad(path: String?, name: String?): String? = withContext(meshDispatcher) { speakers.load(path, name) }
+    suspend fun speakerPlay(): String? = withContext(meshDispatcher) { speakers.play() }
+    fun speakerStop() = scope.launch { speakers.stop() }
+
+    fun sendChat(text: String) = scope.launch {
+        val n = node ?: return@launch
+        val body = text.trim().take(GroupChat.MAX_TEXT)
+        if (body.isEmpty()) return@launch
+        val h = n.hopSend(HopKinds.CHAT, body.encodeToByteArray())
+        chat.sent(h, text = body)
+        log("MESH hop_sent kind=chat bytes=${body.length} neighbours=${n.hop.ports().size}")
+    }
+
+    /** Shares a file with the whole group. Returns null when sent, otherwise why not. */
+    suspend fun sendFile(path: String, name: String, mime: String): String? = withContext(meshDispatcher) {
+        val n = node ?: return@withContext "not in a mesh"
+        val f = java.io.File(path)
+        if (f.length() > GroupChat.MAX_FILE_BYTES) return@withContext "files up to ${GroupChat.MAX_FILE_BYTES / (1024 * 1024)} MB"
+        val bytes = withContext(Dispatchers.IO) { f.readBytes() }
+        val safe = GroupChat.safeName(name)
+        val h = n.hopSend(HopKinds.FILE, bytes, meta = mapOf("name" to safe, "mime" to mime, "size" to bytes.size.toString()))
+        chat.sent(h, file = f, size = bytes.size.toLong())
+        log("MESH hop_sent kind=file bytes=${bytes.size} neighbours=${n.hop.ports().size}")
+        null
+    }
+
+    private fun hopJson(): JSONObject {
+        val n = node ?: return JSONObject().put("extendedRange", extendedRange)
+        val now = clock()
+        return JSONObject()
+            .put("extendedRange", extendedRange)
+            .put("neighbours", JSONArray(n.hopNeighbours))
+            .put("reachable", JSONArray(n.hop.reachable().map { r ->
+                JSONObject().put("name", r.name).put("hops", r.hops).put("via", r.via).put("role", r.role ?: JSONObject.NULL)
+                    .put("ageS", (now - r.lastSeen) / 1000.0)
+            }))
+            .put("forwarded", n.hop.forwarded)
+    }
+
     // ---------------- Use cases ----------------
 
     private fun emit(event: Map<String, Any?>) {
@@ -679,8 +772,9 @@ object MeshEngine {
      * - Several pages, on the mesh: one whole page per task, so each phone cleans whole pages (real parallel work).
      * - [thisPhoneOnly]: the same whole-page tasks run one after another on this phone, through the same plugin
      *   runtime, with no radio: the baseline for "is the mesh faster?" (BENCH docscan_ms where=this_phone vs mesh).
+     * - [searchable]: then text recognition on every finished page (step two, [readText]) and one searchable PDF.
      */
-    fun docScanJob(paths: List<String>, thisPhoneOnly: Boolean) {
+    fun docScanJob(paths: List<String>, thisPhoneOnly: Boolean, searchable: Boolean = false) {
         if (busy != null || paths.isEmpty()) return
         busy = if (thisPhoneOnly) "Document scan (this phone)" else "Document scan"
         scope.launch {
@@ -719,13 +813,87 @@ object MeshEngine {
                 bench("docscan_ms", ms, "where=$where pages=${pages.size} megapixels=${"%.2f".format(px / 1e6)} " +
                     "tasks=${job.inputs.size} split=${if (stripMode) "strips" else "pages"} phones=$usedPhones")
                 emit(mapOf("type" to "docscan", "jobId" to id, "paths" to files.map { it.path },
-                    "kb" to files.sumOf { it.length() } / 1024, "ms" to ms, "thisPhoneOnly" to thisPhoneOnly, "phones" to usedPhones))
+                    "kb" to files.sumOf { it.length() } / 1024, "ms" to ms, "thisPhoneOnly" to thisPhoneOnly, "phones" to usedPhones,
+                    "searchable" to searchable))
+                // Step two starts once this job has handed the mesh back (busy is cleared right after this callback,
+                // and the mesh thread runs one coroutine at a time, so the launch below starts after that).
+                if (searchable) scope.launch { readText(id, files, thisPhoneOnly, ms) }
             }
             busy = null // runUseCase / the local loop set it again for the job itself
             if (thisPhoneOnly) runHere(job, finish)
             else runUseCase("Document scan", job, emptyMap()) { results, ms -> finish(results, ms, phones) }
         }
     }
+
+    /**
+     * Document scanner step two: text recognition on every scanned page, one page per task, on the phones that can run
+     * it (or one after another on this phone for the baseline), then one searchable PDF and a .txt next to it.
+     * BENCH ocr_ms (recognition only) and scan_pdf_ms (scan + recognition + PDF, the whole wait) with where=mesh|this_phone.
+     */
+    private suspend fun readText(scanId: String, scans: List<java.io.File>, thisPhoneOnly: Boolean, scanMs: Long) {
+        if (busy != null) return
+        val where = if (thisPhoneOnly) "this_phone" else "mesh"
+        busy = if (thisPhoneOnly) "Reading text (this phone)" else "Reading text"
+        val id = "ocr-${clock()}"
+        try {
+            val pngs = withContext(Dispatchers.IO) { scans.map { it.readBytes() } }
+            val job = Ocr.job(id, pngs)
+            val phones = if (thisPhoneOnly) 1 else coordinator?.snapshot()?.count { it.status == NodeStatus.ALIVE && Ocr.KIND in it.caps.kinds } ?: 0
+            emit(mapOf("type" to "start", "jobId" to id, "kind" to Ocr.KIND, "total" to pngs.size, "scanId" to scanId))
+            note("job", "Started text recognition${if (thisPhoneOnly) " on this phone only" else ""}: ${pngs.size} pages")
+            val t0 = clock()
+            val results = if (thisPhoneOnly) {
+                val exec = executors?.byKind?.get(Ocr.KIND)?.takeIf { Ocr.KIND in (executors?.kinds() ?: emptyList()) }
+                    ?: error("Text recognition isn't available on this phone")
+                pngs.mapIndexed { i, png ->
+                    val start = clock()
+                    exec.execute(png).also { out ->
+                        emitTask(id, i, deviceName, Ocr.KIND, out, clock() - start, stage = 0, final = true, startMs = start - t0, endMs = clock() - t0)
+                    }
+                }
+            } else meshRun(job)
+            val ocrMs = clock() - t0
+            val texts = results.map { runCatching { Ocr.decode(it) }.getOrNull() }
+            val failed = texts.count { it == null || it.error != null }
+            val words = texts.sumOf { it?.words ?: 0 }
+            val stamp = scanId.removePrefix("docscan-")
+            val dir = scans.first().parentFile!!
+            val t1 = clock()
+            val pdf = withContext(Dispatchers.IO) { DocPdf.write(scans, texts, java.io.File(dir, "PhoneNix-scan-$stamp.pdf")) }
+            val plain = Ocr.plainText(texts.map { it ?: Ocr.PageText(0, 0, emptyList()) })
+            val txt = withContext(Dispatchers.IO) { java.io.File(dir, "PhoneNix-scan-$stamp.txt").apply { writeText(plain) } }
+            val pdfMs = clock() - t1
+            bench("ocr_ms", ocrMs, "where=$where pages=${pngs.size} words=$words failed=$failed phones=$phones")
+            bench("scan_pdf_ms", scanMs + ocrMs + pdfMs, "where=$where pages=${pngs.size} scan_ms=$scanMs ocr_ms=$ocrMs pdf_ms=$pdfMs phones=$phones")
+            note("done", "Searchable PDF ready: ${pngs.size} pages, $words words, text read in ${"%.1f".format(ocrMs / 1000.0)} s")
+            emit(mapOf("type" to "done", "jobId" to id, "kind" to Ocr.KIND, "ms" to ocrMs,
+                "byPhone" to if (thisPhoneOnly) mapOf(deviceName to pngs.size) else coordinator?.let { c -> c.tasksCompletedBy().mapKeys { c.nameOf(it.key) } } ?: emptyMap<String, Int>()))
+            emit(mapOf("type" to "docpdf", "jobId" to scanId, "pdf" to pdf.path, "txt" to txt.path, "pages" to pngs.size,
+                "words" to words, "failed" to failed, "ocrMs" to ocrMs, "totalMs" to scanMs + ocrMs + pdfMs,
+                "kb" to pdf.length() / 1024, "thisPhoneOnly" to thisPhoneOnly, "phones" to phones, "preview" to plain.take(1500)))
+        } catch (e: Exception) {
+            log("MESH ocr_failed error=${e.javaClass.simpleName}:${e.message}")
+            emit(mapOf("type" to "error", "jobId" to id, "message" to (e.message ?: e.javaClass.simpleName)))
+        } finally {
+            busy = null
+        }
+    }
+
+    /**
+     * Runs [job] on the mesh from inside a coroutine that already holds [busy]: on the coordinator directly (its task
+     * callback streams each result), on a worker through the coordinator (results stream back here).
+     */
+    private suspend fun meshRun(job: MeshJob): List<ByteArray> {
+        coordinator?.let { c -> return c.run(job) }
+        val n = node ?: error("Not in a mesh")
+        return n.submit(job.id, listOf(Stage(job.kind)), job.inputs) { item, out, info ->
+            if (coordinator == null) emitTask(job.id, item, info.phone, job.kind, out, info.computeMs, stage = 0, final = true,
+                startMs = info.startMs.takeIf { it >= 0 }, endMs = info.endMs, why = info.why)
+        }
+    }
+
+    /** Opens a finished PDF (or other file) in another app, or shares it; copied to Downloads/PhoneNix first. */
+    fun publishFile(path: String, mime: String): android.net.Uri = PageImage.publish(app, java.io.File(path), mime)
 
     /** One document scan in progress: which pages, and the strips when one page is split (to place each result). */
     private class DocScanRun(val id: String, val pages: List<DocScan.Page>, val strips: List<DocScan.Strip>)
@@ -1104,6 +1272,9 @@ object MeshEngine {
                 mapOf("x" to t.x, "y" to t.y, "w" to t.w, "h" to t.h, "pixels" to output)
             } ?: emptyMap()
             kind == TaskKinds.LABEL -> mapOf("result" to output.decodeToString()) + triageMap(jobId, item, output)
+            kind == Ocr.KIND -> runCatching { Ocr.decode(output) }.getOrNull()?.let { t ->
+                mapOf("page" to item, "words" to t.words, "error" to t.error)
+            } ?: emptyMap()
             kind == TaskKinds.FETCH -> mapOf("result" to output.decodeToString())
             else -> emptyMap()
         }
@@ -1183,6 +1354,9 @@ object MeshEngine {
                 .put("chargingOnly", trust.chargingOnly).put("cpuCapPct", trust.cpuCapPct))
             .put("pausedReason", lastPaused ?: JSONObject.NULL)
             .put("relay", relayJson())
+            .put("hop", hopJson())
+            .put("chat", chat.json())
+            .put("speakers", speakers.json())
             .put("thermal", thermal())
             .put("inUse", JSONArray(activity.running().mapNotNull { k ->
                 when (k) {
@@ -1216,6 +1390,7 @@ object MeshEngine {
         in plugins.kinds() -> "plugin \"${pluginName(kind)}\""
         TaskKinds.FETCH -> "shared internet"
         TaskKinds.LABEL -> "photo triage"
+        Ocr.KIND -> "text recognition"
         TaskKinds.HASH -> "hash job"
         Sensing.SENSE -> "room snapshot (mic level, light, motion)"
         Sensing.CAMERA -> "camera photo"

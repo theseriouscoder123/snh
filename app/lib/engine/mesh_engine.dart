@@ -64,6 +64,7 @@ class MeshEngine {
     bool requireApproval = true,
     bool simulated = false,
     bool nonDisruptive = false,
+    bool extendedRange = false,
   }) =>
       _methods.invokeMethod('start', {
         'role': role.name.toUpperCase(),
@@ -73,7 +74,32 @@ class MeshEngine {
         'requireApproval': requireApproval,
         'simulated': simulated,
         'nonDisruptive': nonDisruptive,
+        'extendedRange': extendedRange,
       });
+
+  /// Multi-hop group chat: a message to everyone in the group, including phones reachable only through others.
+  Future<void> sendChat(String text) => _methods.invokeMethod('sendChat', {'text': text});
+
+  /// Shares a file (up to 8 MB) with the whole group. Returns null when sent, otherwise why not.
+  Future<String?> sendFile(String path, {required String name, required String mime}) =>
+      _methods.invokeMethod<String>('sendFile', {'path': path, 'name': name, 'mime': mime});
+
+  /// Synced speakers (coordinator): share a track with every phone; null [path] = the built-in metronome.
+  /// Returns null when shared, otherwise why not.
+  Future<String?> speakerLoad({String? path, String? name}) =>
+      _methods.invokeMethod<String>('speakerLoad', {'path': path, 'name': name});
+
+  /// Starts every phone together (a moment shortly ahead on the group clock). Null when started, otherwise why not.
+  Future<String?> speakerPlay() => _methods.invokeMethod<String>('speakerPlay');
+
+  Future<void> speakerStop() => _methods.invokeMethod('speakerStop');
+
+  /// The system audio picker; the chosen file is copied into the app. Null when nothing was picked.
+  Future<({String path, String name})?> pickAudio() async {
+    final m = await _methods.invokeMapMethod<String, Object?>('pickAudio');
+    if (m == null) return null;
+    return (path: m['path'] as String, name: m['name'] as String? ?? 'track');
+  }
 
   Future<void> stop() => _methods.invokeMethod('stop');
 
@@ -86,8 +112,15 @@ class MeshEngine {
   /// Feature #5's "Document scanner" plugin: scan the photos at [paths] across the phones that have the plugin (one
   /// page: split into strips; several: one page per task). [thisPhoneOnly]: the same scan on this phone alone, the
   /// baseline to compare with.
-  Future<void> docScanJob(List<String> paths, {bool thisPhoneOnly = false}) =>
-      _methods.invokeMethod('docScanJob', {'paths': paths, 'thisPhoneOnly': thisPhoneOnly});
+  /// [searchable]: then text recognition on every page (shared out page by page) and one searchable PDF.
+  Future<void> docScanJob(List<String> paths, {bool thisPhoneOnly = false, bool searchable = false}) =>
+      _methods.invokeMethod('docScanJob', {'paths': paths, 'thisPhoneOnly': thisPhoneOnly, 'searchable': searchable});
+
+  /// Opens a file (the searchable PDF) in another app, or shares it; copied to Downloads/PhoneNix first.
+  /// Returns null when done, otherwise the reason.
+  Future<String?> openFile(String path, String mime) => _methods.invokeMethod<String>('openFile', {'path': path, 'mime': mime});
+  Future<String?> shareFile(String path, String mime, {String title = 'Send'}) =>
+      _methods.invokeMethod<String>('shareFile', {'path': path, 'mime': mime, 'title': title});
 
   /// Copies a finished scan to Pictures/PhoneNix. Returns null when saved, otherwise the reason.
   Future<String?> saveScan(String path) => _methods.invokeMethod<String>('saveScan', {'path': path});

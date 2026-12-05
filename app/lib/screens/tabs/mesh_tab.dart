@@ -8,6 +8,7 @@ import '../../engine/models.dart';
 import '../../ui/brand.dart';
 import '../../ui/components.dart';
 import '../../widgets/mesh_view.dart';
+import '../chat_screen.dart';
 import '../shell.dart';
 import 'session_widgets.dart';
 
@@ -44,6 +45,10 @@ class MeshTab extends StatelessWidget {
                   child: ExcludeSemantics(child: MeshView(workers: state.workers, height: 240)),
                 ),
               ),
+              if (state.hop.extendedRange || state.hop.reachable.any((r) => r.hops > 1)) ...[
+                const SectionHeader('Beyond direct range'),
+                HopReachCard(state: state, engine: engine),
+              ],
               SectionHeader('Phones (${state.workers.length})'),
               for (final w in phones) ...[
                 _PhoneCard(w, engine: engine, simulated: state.simulated),
@@ -63,6 +68,10 @@ class MeshTab extends StatelessWidget {
             ]
           : [
               _WorkerLink(state: state),
+              if (state.hop.extendedRange || state.hop.reachable.isNotEmpty) ...[
+                const SectionHeader('Group reach'),
+                HopReachCard(state: state, engine: engine),
+              ],
               const SectionHeader('Held for the mesh'),
               AppCard(
                 child: Text(
@@ -86,7 +95,7 @@ class _InviteCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final data = JoinQr(state.pairingCode!, state.name).encode();
+    final data = JoinQr(state.pairingCode!, state.name, extendedRange: state.hop.extendedRange).encode();
     return AppCard(
       padding: const EdgeInsets.all(18),
       child: Column(children: [

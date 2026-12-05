@@ -100,14 +100,25 @@ class MainActivity : FlutterActivity() {
                         call.argument<Boolean>("requireApproval") ?: true,
                         simulated = call.argument<Boolean>("simulated") ?: false,
                         nonDisruptive = call.argument<Boolean>("nonDisruptive") ?: false,
+                        extendedRange = call.argument<Boolean>("extendedRange") ?: false,
                     )
                     result.success(null)
                 }
                 "stop" -> { MeshEngine.stop(); result.success(null) }
+                // Multi-hop group chat and files.
+                "sendChat" -> { MeshEngine.sendChat(call.argument("text")!!); result.success(null) }
+                "sendFile" -> uiScope.launch {
+                    result.success(MeshEngine.sendFile(call.argument("path")!!, call.argument("name")!!, call.argument("mime")!!))
+                }
+                "speakerLoad" -> uiScope.launch { result.success(MeshEngine.speakerLoad(call.argument("path"), call.argument("name"))) }
+                "speakerPlay" -> uiScope.launch { result.success(MeshEngine.speakerPlay()) }
+                "speakerStop" -> { MeshEngine.speakerStop(); result.success(null) }
+                "pickAudio" -> pickAudio(result)
                 "closeMesh" -> { MeshEngine.closeMesh { result.success(null) } }
                 "setRequireApproval" -> { MeshEngine.setRequireApproval(call.argument<Boolean>("on")!!); result.success(null) }
                 "docScanJob" -> {
-                    MeshEngine.docScanJob(call.argument("paths")!!, call.argument<Boolean>("thisPhoneOnly") ?: false)
+                    MeshEngine.docScanJob(call.argument("paths")!!, call.argument<Boolean>("thisPhoneOnly") ?: false,
+                        call.argument<Boolean>("searchable") ?: false)
                     result.success(null)
                 }
                 "saveScan" -> { result.success(MeshEngine.saveScan(call.argument("path")!!)) }
@@ -120,6 +131,7 @@ class MainActivity : FlutterActivity() {
                         "onboarded" to p.getBoolean("onboarded", false),
                         "deviceName" to p.getString("deviceName", null),
                         "relayTo" to p.getString("relayTo", ""),
+                        "savedGroup" to p.getString("savedGroup", null),
                     ))
                 }
                 "setUiPref" -> {
@@ -168,6 +180,19 @@ class MainActivity : FlutterActivity() {
                     startActivity(Intent.createChooser(send, call.argument<String>("title") ?: "Send"))
                     result.success(null)
                 }
+                // Document scanner: the searchable PDF (or its .txt), copied to Downloads/PhoneNix, then opened in a PDF app or
+                // shared through the share sheet (nothing is sent without the user's tap). Returns null or the reason.
+                "openFile", "shareFile" -> result.success(runCatching {
+                    val mime = call.argument<String>("mime")!!
+                    val uri = MeshEngine.publishFile(call.argument("path")!!, mime)
+                    val intent = if (call.method == "openFile") Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                        // ClipData carries the read grant through the chooser to the app the user picks.
+                        else Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                            .apply { clipData = android.content.ClipData.newRawUri("", uri) }
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), call.argument<String>("title") ?: "Send")
+                    startActivity(intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    null
+                }.getOrElse { e -> if (e is android.content.ActivityNotFoundException) "no app on this phone can open it" else e.message ?: "could not open" })
                 "saveTextFile" -> result.success(runCatching {
                     PageImage.saveToDownloads(this, call.argument("name")!!, call.argument("mime")!!, call.argument("text")!!)
                 }.getOrElse { "could not save" })
@@ -233,6 +258,43 @@ class MainActivity : FlutterActivity() {
                 else -> "ask"
             }
         }
+    }
+
+    /** Synced speakers: the system file picker (no storage permission needed), copied into the app's cache. */
+    private var audioResult: MethodChannel.Result? = null
+
+    private fun pickAudio(result: MethodChannel.Result) {
+        audioResult?.success(null)
+        audioResult = result
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), REQ_AUDIO,
+        )
+    }
+
+    @Deprecated("FlutterActivity is not an AndroidX ComponentActivity, so this is the way to get a picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_AUDIO) return
+        val result = audioResult ?: return
+        audioResult = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        uiScope.launch {
+            val picked = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "track"
+                    val out = java.io.File(cacheDir, "picked-audio").apply { delete() }
+                    contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+                    mapOf("path" to out.path, "name" to name, "bytes" to out.length())
+                }.getOrNull()
+            }
+            result.success(picked)
+        }
+    }
+
+    private companion object {
+        const val REQ_AUDIO = 4107
     }
 
     override fun onDestroy() {

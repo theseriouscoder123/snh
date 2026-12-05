@@ -99,7 +99,11 @@ class _RelayScreenState extends State<RelayScreen> {
           children: [
             const FeatureHeader(Art.relay, 'No signal here? Any phone in the group that has one texts your check-in or SOS.'),
             const SizedBox(height: 8),
-            _GroupSignal(relay: relay, connected: connected),
+            _GroupSignal(
+              relay: relay,
+              connected: connected,
+              hopVia: connected ? null : state.hop.reachable.where((r) => r.role == 'coordinator').firstOrNull?.via,
+            ),
             const SectionHeader('Send', top: 20),
             _Compose(
               to: _to,
@@ -137,13 +141,23 @@ class _RelayScreenState extends State<RelayScreen> {
 
 /// Who can send texts for the group right now.
 class _GroupSignal extends StatelessWidget {
-  const _GroupSignal({required this.relay, required this.connected});
+  const _GroupSignal({required this.relay, required this.connected, this.hopVia});
   final RelayInfo relay;
   final bool connected;
+
+  /// Multi-hop: out of the coordinator's range, but linked to the group through this phone.
+  final String? hopVia;
 
   @override
   Widget build(BuildContext context) {
     final waiting = relay.messages.where((m) => m.state != 'sent').length;
+    if (!connected && hopVia != null) {
+      return Notice(
+          tone: Tone.info,
+          icon: Icons.share_location_rounded,
+          title: 'Out of the coordinator\'s range',
+          body: 'Your check-in or SOS hops to the group through $hopVia, then a phone with signal texts it.');
+    }
     if (!connected) {
       return const Notice(
           tone: Tone.warning,

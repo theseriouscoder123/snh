@@ -5,6 +5,7 @@ import '../../engine/models.dart';
 import '../../ui/components.dart';
 import '../../widgets/common.dart';
 import '../../widgets/mesh_view.dart';
+import '../chat_screen.dart';
 import '../docscan_screen.dart';
 import '../fractal_screen.dart';
 import '../gateway_screen.dart';
@@ -14,6 +15,7 @@ import '../plugins_screen.dart';
 import '../relay_screen.dart';
 import '../../ui/app_prefs.dart';
 import '../sensing_screen.dart';
+import '../speakers_screen.dart';
 import '../trust_screen.dart';
 import 'session_widgets.dart';
 import '../../ui/illustrations.dart';
@@ -157,6 +159,8 @@ class HomeTab extends StatelessWidget {
           open: () => GatewayScreen(engine: engine, simulated: state.simulated),
         ),
         _relayTile(enabled: true),
+        _chatTile(),
+        _speakersTile(),
         _docScanTile(idle: idle, busyText: busyText),
         UseCaseTile(
           icon: Icons.extension_rounded,
@@ -182,8 +186,20 @@ class HomeTab extends StatelessWidget {
 
   List<Widget> _worker(BuildContext context) {
     final active = state.workerState == WorkerJoinState.active;
+    // Multi-hop: not linked to the coordinator, but the group is reachable through other phones.
+    final throughOthers = !active ? state.hop.reachable.where((r) => r.role == 'coordinator').firstOrNull : null;
     return [
       _JoinProgress(state: state, onLeave: engine.stop),
+      if (throughOthers != null) ...[
+        const SizedBox(height: 12),
+        Notice(
+          tone: Tone.info,
+          icon: Icons.share_location_rounded,
+          title: 'Linked to the group through ${throughOthers.via}',
+          body: 'The coordinator is ${throughOthers.hops} hops away. Group chat, files and SOS work from here; '
+              'work for the mesh starts once this phone is in the coordinator\'s range.',
+        ),
+      ],
       const SizedBox(height: 16),
       ..._needsYou(context),
       MetricRow([
@@ -203,7 +219,9 @@ class HomeTab extends StatelessWidget {
           enabled: active && state.busy == null,
           open: () => FractalScreen(engine: engine),
         ),
-        _relayTile(enabled: active),
+        _relayTile(enabled: active || throughOthers != null),
+        _chatTile(),
+        _speakersTile(),
         _docScanTile(idle: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
         UseCaseTile(
           icon: Icons.extension_rounded,
@@ -224,6 +242,37 @@ class HomeTab extends StatelessWidget {
 /// Document scanner (feature #5's flagship plugin): opens the scanner once the plugin is installed here, otherwise
 /// Plugins, where it is installed.
 extension on HomeTab {
+  /// Multi-hop group chat and files: reaches phones out of the coordinator's range too.
+  Widget _chatTile() {
+    final reach = state.hop.reachable;
+    final far = reach.where((r) => r.hops > 1).length;
+    final unread = state.chat.where((c) => !c.mine).length;
+    return UseCaseTile(
+      icon: Icons.forum_rounded,
+      title: 'Group chat',
+      art: Art.mesh,
+      subtitle: 'Messages and files that hop phone to phone.',
+      status: reach.isEmpty
+          ? 'Listening for the group…'
+          : '${plural(reach.length, 'phone')} reachable${far > 0 ? ', $far through others' : ''}${unread > 0 ? ' · $unread received' : ''}',
+      tone: reach.isEmpty ? Tone.neutral : Tone.success,
+      open: () => ChatScreen(engine: engine),
+    );
+  }
+
+  Widget _speakersTile() {
+    final sp = state.speakers;
+    return UseCaseTile(
+      icon: Icons.speaker_group_rounded,
+      title: 'Synced speakers',
+      art: Art.mesh,
+      subtitle: 'Every phone plays the same track, in step.',
+      status: sp.playing ? 'Playing ${sp.trackName ?? ''}' : (sp.hasTrack ? 'Ready: ${sp.trackName}' : 'No track yet'),
+      tone: sp.playing ? Tone.success : Tone.neutral,
+      open: () => SpeakersScreen(engine: engine, initial: state),
+    );
+  }
+
   Widget _docScanTile({required bool idle, required String busyText}) {
     final installed = state.plugins.any((p) => p.kind == DocScanScreen.kind);
     final phones = state.workers.where((w) => w.status == WorkerStatus.alive && w.kinds.contains(DocScanScreen.kind)).length;

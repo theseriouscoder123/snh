@@ -108,6 +108,164 @@ class RelayPosition {
       );
 }
 
+/// Multi-hop: a phone heard through the group's links, [hops] links away, the last of them through [via].
+class HopReach {
+  const HopReach({required this.name, required this.hops, required this.via, this.role, this.ageS = 0});
+
+  final String name;
+  final int hops;
+  final String via;
+
+  /// 'coordinator', 'worker' or 'relay' (linked to the group only through other phones).
+  final String? role;
+  final double ageS;
+
+  factory HopReach.fromJson(Map<String, dynamic> j) => HopReach(
+        name: j['name'] as String? ?? '?',
+        hops: (j['hops'] as num?)?.toInt() ?? 1,
+        via: j['via'] as String? ?? '',
+        role: j['role'] as String?,
+        ageS: (j['ageS'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+/// Multi-hop: whether this session links through relays, this phone's hop links, and who it can reach.
+class HopInfo {
+  const HopInfo({this.extendedRange = false, this.neighbours = const [], this.reachable = const [], this.forwarded = 0});
+
+  final bool extendedRange;
+
+  /// Phones linked to this one over hop links (not the coordinator link).
+  final List<String> neighbours;
+
+  /// Nearest first.
+  final List<HopReach> reachable;
+
+  /// Packets this phone passed on for others.
+  final int forwarded;
+
+  factory HopInfo.fromJson(Map<String, dynamic> j) => HopInfo(
+        extendedRange: j['extendedRange'] as bool? ?? false,
+        neighbours: [for (final n in (j['neighbours'] as List? ?? const [])) n as String],
+        reachable: [
+          for (final r in (j['reachable'] as List? ?? const [])) HopReach.fromJson(Map<String, dynamic>.from(r as Map)),
+        ],
+        forwarded: (j['forwarded'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// A group chat message or shared file (multi-hop), with how many hops it travelled.
+class ChatItem {
+  const ChatItem({
+    required this.id,
+    required this.from,
+    required this.mine,
+    required this.hops,
+    this.text,
+    this.path = const [],
+    this.fileName,
+    this.fileMime,
+    this.fileSize = 0,
+    this.filePath,
+  });
+
+  final String id;
+  final String from;
+  final bool mine;
+  final int hops;
+  final String? text;
+
+  /// Phones it went through, starting with the sender.
+  final List<String> path;
+  final String? fileName;
+  final String? fileMime;
+  final int fileSize;
+  final String? filePath;
+
+  bool get isFile => filePath != null;
+
+  factory ChatItem.fromJson(Map<String, dynamic> j) {
+    final f = j['file'] as Map?;
+    return ChatItem(
+      id: j['id'] as String? ?? '',
+      from: j['from'] as String? ?? '?',
+      mine: j['mine'] as bool? ?? false,
+      hops: (j['hops'] as num?)?.toInt() ?? 0,
+      text: j['text'] as String?,
+      path: [for (final p in (j['path'] as List? ?? const [])) p as String],
+      fileName: f?['name'] as String?,
+      fileMime: f?['mime'] as String?,
+      fileSize: (f?['size'] as num?)?.toInt() ?? 0,
+      filePath: f?['path'] as String?,
+    );
+  }
+}
+
+/// Synced speakers: one phone's player report. [errorMs] = player position minus where the plan says it should be
+/// (positive = ahead); [syncBoundMs] = the most the group-clock estimate can be off by.
+class SpeakerPhone {
+  const SpeakerPhone({required this.name, required this.state, this.errorMs, this.syncBoundMs, this.ageS = 0});
+
+  final String name;
+  final String state;
+  final int? errorMs;
+  final int? syncBoundMs;
+  final double ageS;
+
+  factory SpeakerPhone.fromJson(Map<String, dynamic> j) => SpeakerPhone(
+        name: j['name'] as String? ?? '?',
+        state: j['state'] as String? ?? '?',
+        errorMs: (j['errorMs'] as num?)?.toInt(),
+        syncBoundMs: (j['syncBoundMs'] as num?)?.toInt(),
+        ageS: (j['ageS'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class SpeakerInfo {
+  const SpeakerInfo({
+    this.state = 'idle',
+    this.synced = false,
+    this.playing = false,
+    this.trackName,
+    this.trackMs = 0,
+    this.trackFrom,
+    this.errorMs,
+    this.syncBoundMs,
+    this.seeks = 0,
+    this.phones = const [],
+  });
+
+  /// idle, ready, waiting for the track, not synced yet, starting, playing, ended.
+  final String state;
+  final bool synced;
+  final bool playing;
+  final String? trackName;
+  final int trackMs;
+  final String? trackFrom;
+  final int? errorMs;
+  final int? syncBoundMs;
+  final int seeks;
+  final List<SpeakerPhone> phones;
+
+  bool get hasTrack => trackName != null;
+
+  factory SpeakerInfo.fromJson(Map<String, dynamic> j) {
+    final t = j['track'] as Map?;
+    return SpeakerInfo(
+      state: j['state'] as String? ?? 'idle',
+      synced: j['synced'] as bool? ?? false,
+      playing: j['playing'] as bool? ?? false,
+      trackName: t?['name'] as String?,
+      trackMs: (t?['durationMs'] as num?)?.toInt() ?? 0,
+      trackFrom: t?['from'] as String?,
+      errorMs: (j['errorMs'] as num?)?.toInt(),
+      syncBoundMs: (j['syncBoundMs'] as num?)?.toInt(),
+      seeks: (j['seeks'] as num?)?.toInt() ?? 0,
+      phones: [for (final p in (j['phones'] as List? ?? const [])) SpeakerPhone.fromJson(Map<String, dynamic>.from(p as Map))],
+    );
+  }
+}
+
 /// Feature #10: the group's outbox and positions, plus whether THIS phone can send texts.
 class RelayInfo {
   const RelayInfo({
@@ -395,7 +553,17 @@ class MeshState {
     this.ranHere = const [],
     this.tasksRunHere = 0,
     this.banned = const [],
+    this.hop = const HopInfo(),
+    this.chat = const [],
+    this.speakers = const SpeakerInfo(),
   });
+
+  /// Synced speakers: the shared track, this phone's player, and (coordinator) every phone's report.
+  final SpeakerInfo speakers;
+
+  /// Multi-hop links and reachability, and the group chat (oldest first).
+  final HopInfo hop;
+  final List<ChatItem> chat;
 
   /// Feature #9: this phone's trust settings, why it's paused (null = sharing), Android thermal status (0-6), what the
   /// mesh is using right now ('microphone', 'camera'), what ran here, and (coordinator) the phones removed.
@@ -507,6 +675,9 @@ class MeshState {
         ranHere: [for (final r in (j['ranHere'] as List? ?? const [])) RanHere.fromJson(Map<String, dynamic>.from(r as Map))],
         tasksRunHere: j['tasksRunHere'] as int? ?? 0,
         banned: [for (final b in (j['banned'] as List? ?? const [])) b as String],
+        hop: j['hop'] == null ? const HopInfo() : HopInfo.fromJson(Map<String, dynamic>.from(j['hop'] as Map)),
+        chat: [for (final c in (j['chat'] as List? ?? const [])) ChatItem.fromJson(Map<String, dynamic>.from(c as Map))],
+        speakers: j['speakers'] == null ? const SpeakerInfo() : SpeakerInfo.fromJson(Map<String, dynamic>.from(j['speakers'] as Map)),
       );
 }
 
