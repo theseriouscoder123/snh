@@ -7,9 +7,9 @@ import 'engine/models.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/setup_screen.dart';
 import 'screens/shell.dart';
-import 'screens/trust_screen.dart';
 import 'ui/app_prefs.dart';
 import 'ui/brand.dart';
+import 'ui/session_overlays.dart';
 import 'ui/theme.dart';
 
 void main() {
@@ -32,10 +32,13 @@ void _registerFontLicences() {
 }
 
 class DeviceMeshApp extends StatelessWidget {
-  const DeviceMeshApp({super.key, required this.engine, required this.prefs});
+  DeviceMeshApp({super.key, required this.engine, required this.prefs});
 
   final MeshEngine engine;
   final AppPrefs prefs;
+
+  /// The overlays above every page open pages (chat, player) and close them all when the mesh is closed.
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   Widget build(BuildContext context) {
@@ -47,20 +50,10 @@ class DeviceMeshApp extends StatelessWidget {
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),
         themeMode: prefs.themeMode,
+        navigatorKey: _navigator,
         home: _Root(engine: engine, prefs: prefs),
-        // Feature #9: on every screen, a red bar while the mesh is using this phone's microphone or camera.
-        builder: (context, child) => StreamBuilder<MeshState>(
-          stream: engine.states,
-          builder: (context, snap) {
-            final inUse = snap.data?.inUse ?? const <String>[];
-            if (inUse.isEmpty) return child!;
-            return Column(children: [
-              SafeArea(bottom: false, child: InUseBanner(inUse)),
-              // The bar already covers the status bar area: the screen below shouldn't pad for it again.
-              Expanded(child: MediaQuery.removePadding(context: context, removeTop: true, child: child!)),
-            ]);
-          },
-        ),
+        // On every screen: the "in use" bar (feature #9), chat banner, now-playing bar and the mesh-closed redirect.
+        builder: (context, child) => SessionOverlays(engine: engine, navigator: _navigator, child: child!),
       ),
     );
   }

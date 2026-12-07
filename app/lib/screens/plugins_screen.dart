@@ -7,6 +7,7 @@ import 'docscan_screen.dart';
 import 'fractal_screen.dart';
 import 'tabs/activity_tab.dart';
 import '../ui/illustrations.dart';
+import '../widgets/mesh_bar.dart';
 
 /// Feature #5: plugins. New abilities (WebAssembly code) travel phone to phone over the mesh, signed by their publisher.
 /// Every phone checks a plugin itself and asks its user before installing; then the scheduler sends that plugin's
@@ -28,6 +29,7 @@ class PluginsScreen extends StatelessWidget {
         final connected = s.role == MeshRole.coordinator || s.workerState == WorkerJoinState.active;
         return PageScaffold(
           title: 'Plugins',
+          header: MeshBar(engine: engine),
           simulated: s.simulated,
           children: [
             const FeatureHeader(Art.plugins, 'Signed add-ons that give phones new abilities, sealed off from the rest of the phone.'),

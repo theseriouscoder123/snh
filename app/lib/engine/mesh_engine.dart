@@ -28,7 +28,26 @@ class MeshEngine {
   /// Engine state, pushed by the native side twice a second.
   late final Stream<MeshState> states = _events
       .receiveBroadcastStream()
-      .map((e) => MeshState.fromJson(jsonDecode(e as String) as Map<String, dynamic>));
+      .map((e) => last = MeshState.fromJson(jsonDecode(e as String) as Map<String, dynamic>));
+
+  /// The latest state, so a screen opened between updates can draw at once instead of waiting half a second.
+  MeshState? last;
+
+  // ---- What the user has seen (the chat badge, and overlays that don't repeat what is on screen) ----
+
+  /// Messages from other phones already seen in the chat screen.
+  int chatSeen = 0;
+
+  /// How many chat / speakers screens are open (normally 0 or 1).
+  int chatOpen = 0;
+  int speakersOpen = 0;
+
+  /// Messages from other phones not seen yet. A new session's empty chat resets the count.
+  int unreadChat(MeshState st) {
+    final others = st.chat.where((c) => !c.mine).length;
+    if (chatOpen > 0 || others < chatSeen) chatSeen = others;
+    return others - chatSeen;
+  }
 
   Future<DeviceStatus> status() async =>
       DeviceStatus.fromMap(await _methods.invokeMethod<Map<Object?, Object?>>('status') ?? const {});
@@ -52,6 +71,36 @@ class MeshEngine {
   /// Posts a check-in ([kind] 'checkin') or an SOS ('sos'), texted to [to] by whichever phone has signal.
   Future<void> relayPost({required String kind, required String to, String text = '', bool withLocation = true}) =>
       _methods.invokeMethod('relayPost', {'kind': kind, 'to': to, 'text': text, 'withLocation': withLocation});
+
+  // ---- Media jobs (photo shrink, transcription, video shrink) ----
+
+  Future<void> shrinkJob(List<String> paths, {required int maxSide, required int quality, required bool blurFaces, required bool thisPhoneOnly}) =>
+      _methods.invokeMethod('shrinkJob',
+          {'paths': paths, 'maxSide': maxSide, 'quality': quality, 'blurFaces': blurFaces, 'thisPhoneOnly': thisPhoneOnly});
+  Future<void> transcribeJob(String path, {required String lang, required bool thisPhoneOnly}) =>
+      _methods.invokeMethod('transcribeJob', {'path': path, 'lang': lang, 'thisPhoneOnly': thisPhoneOnly});
+  Future<void> videoShrinkJob(String path, {required double quality, required bool thisPhoneOnly}) =>
+      _methods.invokeMethod('videoShrinkJob', {'path': path, 'quality': quality, 'thisPhoneOnly': thisPhoneOnly});
+
+  /// A finished photo or video into the phone's gallery. Null when saved, else the reason.
+  Future<String?> saveMedia(String path) => _methods.invokeMethod<String>('saveMedia', {'path': path});
+
+  /// Plays a voice message on this phone; returns its length in ms (null if it can't be played).
+  Future<int?> playAudio(String path) => _methods.invokeMethod<int>('playAudio', {'path': path});
+  Future<void> stopAudio() => _methods.invokeMethod('stopAudio');
+
+  /// Microphone recording (voice messages, recordings to transcribe). Start returns null or the reason it couldn't.
+  Future<String?> recordStart(String name) => _methods.invokeMethod<String>('recordStart', {'name': name});
+
+  /// The recorded file and its length, or null if it was too short.
+  Future<({String path, int ms})?> recordStop() async {
+    final m = await _methods.invokeMapMethod<String, Object?>('recordStop');
+    if (m == null) return null;
+    return (path: m['path'] as String, ms: (m['ms'] as num).toInt());
+  }
+
+  /// Sends one test SMS from THIS phone's SIM to [to] (no mesh). Null when the radio says sent, else the reason.
+  Future<String?> relayTest(String to) => _methods.invokeMethod<String>('relayTest', {'to': to});
 
   /// Simulator: give a simulated phone signal or take it away.
   Future<void> simSignal(String name, bool on) => _methods.invokeMethod('simSignal', {'name': name, 'on': on});
@@ -93,6 +142,15 @@ class MeshEngine {
   Future<String?> speakerPlay() => _methods.invokeMethod<String>('speakerPlay');
 
   Future<void> speakerStop() => _methods.invokeMethod('speakerStop');
+
+  /// Coordinator player controls. Resume plays on from [fromMs]; seek while paused only moves where resume starts.
+  Future<String?> speakerResume(int fromMs) => _methods.invokeMethod<String>('speakerResume', {'fromMs': fromMs});
+  Future<String?> speakerPause() => _methods.invokeMethod<String>('speakerPause');
+  Future<String?> speakerSeek(int toMs) => _methods.invokeMethod<String>('speakerSeek', {'toMs': toMs});
+  Future<String?> speakerRepeat(bool on) => _methods.invokeMethod<String>('speakerRepeat', {'on': on});
+
+  /// This phone only: silent but still in step.
+  Future<void> speakerMute(bool on) => _methods.invokeMethod('speakerMute', {'on': on});
 
   /// The system audio picker; the chosen file is copied into the app. Null when nothing was picked.
   Future<({String path, String name})?> pickAudio() async {

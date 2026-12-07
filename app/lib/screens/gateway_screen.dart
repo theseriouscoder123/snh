@@ -6,6 +6,7 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../ui/components.dart';
 import '../widgets/common.dart';
+import '../widgets/mesh_bar.dart';
 import '../widgets/task_chart.dart';
 import '../engine/models.dart';
 import '../ui/illustrations.dart';
@@ -109,6 +110,7 @@ class _GatewayScreenState extends State<GatewayScreen> {
         return PageScaffold(
           title: 'Shared internet',
           simulated: widget.simulated,
+          header: MeshBar(engine: widget.engine, kinds: const {'fetch'}, unit: 'request'),
           children: [
             const FeatureHeader(Art.internet, 'Phones without a connection go online through one that has it.'),
             const SizedBox(height: 8),
@@ -145,15 +147,15 @@ class _GatewayScreenState extends State<GatewayScreen> {
             ],
             if (_rows.isNotEmpty) ...[
               const SectionHeader('Results', top: 20),
+              for (final r in _rows) ...[_ResultTile(r), const SizedBox(height: 8)],
+              const SectionHeader('How the mesh shared it', top: 12),
               PhoneShareBar(counts: {
                 for (final r in _rows.where((r) => r.phone != null))
                   r.phone!: _rows.where((x) => x.phone == r.phone).length,
               }, total: _rows.length),
               const SizedBox(height: 12),
-              for (final r in _rows) ...[_ResultTile(r), const SizedBox(height: 8)],
+              JobTaskChart(log: widget.engine.tasks, kinds: const {'fetch'}, label: (s) => 'Request ${s.task + 1}'),
             ],
-            const SizedBox(height: 8),
-            JobTaskChart(log: widget.engine.tasks, kinds: const {'fetch'}, label: (s) => 'Request ${s.task + 1}'),
             const SizedBox(height: 16),
             Text('Weather data by Open-Meteo.com (CC BY 4.0)', style: text.bodySmall),
           ],

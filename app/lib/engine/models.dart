@@ -42,6 +42,14 @@ class WorkerInfo {
 
   bool get hasInternet => kinds.contains('fetch');
 
+  /// Relay: why this phone can or can't text (ready, off, no_permission, no_signal, no_sms); null if it didn't say.
+  String? get smsState {
+    for (final k in kinds) {
+      if (k.startsWith('sms.state.')) return k.substring(10);
+    }
+    return null;
+  }
+
   factory WorkerInfo.fromJson(Map<String, dynamic> j) => WorkerInfo(
         id: j['id'] as String,
         name: j['name'] as String,
@@ -233,6 +241,10 @@ class SpeakerInfo {
     this.syncBoundMs,
     this.seeks = 0,
     this.phones = const [],
+    this.paused = false,
+    this.positionMs = 0,
+    this.repeat = false,
+    this.muted = false,
   });
 
   /// idle, ready, waiting for the track, not synced yet, starting, playing, ended.
@@ -246,6 +258,16 @@ class SpeakerInfo {
   final int? syncBoundMs;
   final int seeks;
   final List<SpeakerPhone> phones;
+
+  /// Stopped by the coordinator's pause; play resumes at [positionMs].
+  final bool paused;
+
+  /// Where the group's plan is in the track (2 Hz).
+  final int positionMs;
+  final bool repeat;
+
+  /// This phone plays silently.
+  final bool muted;
 
   bool get hasTrack => trackName != null;
 
@@ -261,6 +283,10 @@ class SpeakerInfo {
       errorMs: (j['errorMs'] as num?)?.toInt(),
       syncBoundMs: (j['syncBoundMs'] as num?)?.toInt(),
       seeks: (j['seeks'] as num?)?.toInt() ?? 0,
+      paused: j['paused'] as bool? ?? false,
+      positionMs: (j['positionMs'] as num?)?.toInt() ?? 0,
+      repeat: j['repeat'] as bool? ?? false,
+      muted: j['muted'] as bool? ?? false,
       phones: [for (final p in (j['phones'] as List? ?? const [])) SpeakerPhone.fromJson(Map<String, dynamic>.from(p as Map))],
     );
   }
@@ -541,6 +567,7 @@ class MeshState {
     this.heldResults = 0,
     this.heldBytes = 0,
     this.runningTasks = 0,
+    this.ended,
     this.plugins = const [],
     this.pluginOffers = const [],
     this.pluginCatalog = const [],
@@ -619,6 +646,9 @@ class MeshState {
   final int heldBytes;
   final int runningTasks;
 
+  /// Why the last session ended when it wasn't ended on this phone: "closed" = the coordinator closed the mesh.
+  final String? ended;
+
   /// Feature #5: installed plugins, offers waiting for an answer, what this phone can publish, and its publisher key.
   final List<InstalledPlugin> plugins;
   final List<PluginOffer> pluginOffers;
@@ -657,6 +687,7 @@ class MeshState {
         heldResults: j['heldResults'] as int? ?? 0,
         heldBytes: j['heldBytes'] as int? ?? 0,
         runningTasks: j['runningTasks'] as int? ?? 0,
+        ended: j['ended'] as String?,
         plugins: [
           for (final p in (j['plugins'] as List? ?? const [])) InstalledPlugin.fromJson(Map<String, dynamic>.from(p as Map)),
         ],

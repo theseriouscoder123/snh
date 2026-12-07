@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../ui/components.dart';
 import '../widgets/common.dart';
+import '../widgets/mesh_bar.dart';
 import '../widgets/task_chart.dart';
 
 /// Use case A: a Mandelbrot image rendered tile-by-tile across the mesh. Each tile is outlined in the colour of the
@@ -95,6 +97,33 @@ class _FractalScreenState extends State<FractalScreen> {
     }
   }
 
+  bool _saving = false;
+
+  /// Draws the finished tiles into one PNG (without the phone outlines) and saves it to the gallery.
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    String? error;
+    try {
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec)..drawColor(const Color(0xFF0B0D0F), BlendMode.src);
+      for (final t in _tiles) {
+        canvas.drawImage(t.image, t.rect.topLeft, Paint());
+      }
+      final img = await rec.endRecording().toImage(_size, _size);
+      final png = await img.toByteData(format: ui.ImageByteFormat.png);
+      img.dispose();
+      final f = File('${Directory.systemTemp.path}/PhoneNix-fractal-${DateTime.now().millisecondsSinceEpoch}.png');
+      await f.writeAsBytes(png!.buffer.asUint8List());
+      error = await widget.engine.saveMedia(f.path);
+      f.delete().ignore();
+    } catch (e) {
+      error = '$e';
+    }
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error == null ? 'Saved to Pictures/PhoneNix' : 'Not saved: $error')));
+  }
+
   void _run() => widget.engine.fractalJob(
       width: _size, height: _size, tilesX: _grid, tilesY: _grid, maxIter: _details[_detail]!, kind: widget.kind);
 
@@ -116,6 +145,7 @@ class _FractalScreenState extends State<FractalScreen> {
     return PageScaffold(
       title: widget.title == null ? 'Mesh fractal' : widget.title!,
       simulated: widget.simulated,
+      header: MeshBar(engine: widget.engine, kinds: {widget.kind}, unit: 'tile', label: (s) => 'Tile ${s.task}'),
       bottomBar: FilledButton.icon(
         onPressed: running ? null : _run,
         icon: running
@@ -172,17 +202,25 @@ class _FractalScreenState extends State<FractalScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        Semantics(liveRegion: true, child: Text(status, style: text.titleSmall)),
+        Row(children: [
+          Expanded(child: Semantics(liveRegion: true, child: Text(status, style: text.titleSmall))),
+          if (_ms != null)
+            TextButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: const Icon(Icons.download_rounded),
+              label: const Text('Save image'),
+            ),
+        ]),
         if (_error != null) ...[
           const SizedBox(height: 10),
           Notice(tone: Tone.error, title: 'The render stopped', body: _error),
         ],
         if (_total > 0) ...[
-          const SizedBox(height: 12),
+          const SectionHeader('How the mesh shared it', top: 20),
           PhoneShareBar(counts: counts, total: _total),
+          const SizedBox(height: 12),
+          JobTaskChart(log: widget.engine.tasks, kinds: {widget.kind}, label: (s) => 'Tile ${s.task}'),
         ],
-        const SizedBox(height: 16),
-        JobTaskChart(log: widget.engine.tasks, kinds: {widget.kind}, label: (s) => 'Tile ${s.task}'),
         const SectionHeader('Settings', top: 20),
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

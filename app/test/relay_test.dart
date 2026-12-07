@@ -31,4 +31,14 @@ void main() {
     expect(r.simSignal['Sim-Fast'], isTrue);
     expect(const MeshState().relay.messages, isEmpty, reason: 'an engine without Relay parses too');
   });
+
+  test('each phone reports whether it can text, as a capability', () {
+    WorkerInfo w(List<String> kinds) => WorkerInfo.fromJson({
+          'id': 'p', 'name': 'Pixel', 'status': 'ALIVE', 'inFlight': 0, 'completed': 0, 'cores': 8, 'battery': 50,
+          'charging': false, 'kinds': kinds,
+        });
+    expect(w(['mandelbrot', 'sms.state.no_permission']).smsState, 'no_permission');
+    expect(w(['sms.state.ready']).smsState, 'ready');
+    expect(w(['mandelbrot']).smsState, isNull); // an older app: unknown
+  });
 }

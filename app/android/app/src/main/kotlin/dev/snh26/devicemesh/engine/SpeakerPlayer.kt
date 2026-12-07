@@ -23,9 +23,13 @@ import kotlin.math.abs
 /**
  * Synced speakers on one phone. The coordinator sends the track to every phone (multi-hop TRACK packet), then a
  * [PlayPlan]: "start at coordinator time T". Each phone converts T to its own clock with the group clock
- * (mesh-core SpeakerClock), starts its player then, and every second compares where the player is with where it
- * should be, seeking when it is more than [PlayPlan.CORRECT_ABOVE_MS] off. Each phone reports that error to the
- * coordinator, which shows it per phone.
+ * (mesh-core SpeakerClock), starts its player then, and twice a second compares where the player is with where it
+ * should be: a small gap is closed by nudging the playback speed ([PlayPlan.speedFor]), only a big one by a seek
+ * (MediaPlayer seeks are too coarse for small fixes). Each phone reports its error to the coordinator, which shows it.
+ *
+ * Player controls (coordinator): pause (STOP with the position, so play resumes there), seek (a new plan from that
+ * position), repeat (a new plan on the same timeline, which each phone adopts without restarting its player).
+ * Mute is per phone and never leaves it.
  *
  * The error measured here is the player's reported position against the plan. It does not include each phone's
  * speaker output delay, which Android does not report reliably.
@@ -47,6 +51,12 @@ class SpeakerPlayer(
     private var state = "idle"
     private var lastErrorMs: Long? = null
     private var seeks = 0
+    /** Where play stopped on a pause (every phone keeps it, so a worker can show "paused"). */
+    private var pausedAtMs: Long? = null
+    /** Loop the track: on for the metronome, off for a song, switchable by the coordinator. */
+    private var repeat = true
+    /** This phone only: keep in step silently. */
+    private var muted = false
     /** Coordinator: each phone's last report (written on the mesh thread, read by the 2 Hz snapshot). */
     private val stats = java.util.concurrent.ConcurrentHashMap<String, Stat>()
 
@@ -55,6 +65,8 @@ class SpeakerPlayer(
         track = null
         plan = null
         stats.clear()
+        pausedAtMs = null
+        muted = false
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -72,6 +84,8 @@ class SpeakerPlayer(
         stopLocal()
         track = t
         plan = null
+        pausedAtMs = null
+        repeat = path == null
         stats.clear()
         n.hopSend(SpeakerKinds.TRACK, bytes, meta = mapOf("id" to id, "name" to title, "duration" to "${t.durationMs}"))
         log("MESH speaker_track id=$id bytes=${bytes.size} duration_ms=${t.durationMs}")
@@ -82,9 +96,48 @@ class SpeakerPlayer(
         val n = node() ?: return "not in a mesh"
         val t = track ?: return "choose a track first"
         val now = n.coordinatorTime() ?: return "not synced yet"
-        val p = PlayPlan(t.id, now + PlayPlan.LEAD_MS, fromMs, t.durationMs, loop = true)
+        val p = PlayPlan(t.id, now + PlayPlan.LEAD_MS, fromMs.coerceIn(0, maxOf(0, t.durationMs - 1)), t.durationMs, loop = repeat)
         n.hopSend(SpeakerKinds.PLAY, meta = p.meta())
-        log("MESH speaker_play track=${t.id} lead_ms=${PlayPlan.LEAD_MS}")
+        log("MESH speaker_play track=${t.id} lead_ms=${PlayPlan.LEAD_MS} from_ms=${p.fromMs} loop=$repeat")
+        pausedAtMs = null
+        apply(p)
+        return null
+    }
+
+    /** Stops every phone and remembers where, so [play] (resume) carries on from there. */
+    suspend fun pause(): String? {
+        val n = node() ?: return "not in a mesh"
+        val at = positionNow() ?: return "nothing is playing"
+        n.hopSend(SpeakerKinds.STOP, meta = mapOf("at" to "$at"))
+        plan = null
+        pausedAtMs = at
+        stopLocal()
+        return null
+    }
+
+    /** Playing: every phone jumps there together (a new plan). Paused: resume will start there. */
+    suspend fun seek(toMs: Long): String? {
+        val t = track ?: return "choose a track first"
+        val to = toMs.coerceIn(0, maxOf(0, t.durationMs - 1))
+        if (plan == null) {
+            pausedAtMs = to
+            return null
+        }
+        return play(to)
+    }
+
+    /**
+     * Repeat on or off. While playing, the group gets a new plan on the same timeline (starting now, from where it is),
+     * which each phone adopts without touching its player ([apply]), so nothing is heard.
+     */
+    suspend fun setRepeat(on: Boolean): String? {
+        repeat = on
+        val n = node() ?: return null
+        val old = plan ?: return null
+        val now = n.coordinatorTime() ?: return null
+        val pos = old.positionAt(now) ?: return null
+        val p = PlayPlan(old.trackId, now, pos, old.durationMs, loop = on)
+        n.hopSend(SpeakerKinds.PLAY, meta = p.meta())
         apply(p)
         return null
     }
@@ -92,7 +145,15 @@ class SpeakerPlayer(
     suspend fun stop() {
         node()?.hopSend(SpeakerKinds.STOP)
         plan = null
+        pausedAtMs = null
         stopLocal()
+    }
+
+    /** This phone only: silent but still in step, so unmuting is instant. */
+    fun mute(on: Boolean) {
+        muted = on
+        val v = if (on) 0f else 1f
+        runCatching { player?.setVolume(v, v) }
     }
 
     // ---------- Every phone ----------
@@ -113,9 +174,10 @@ class SpeakerPlayer(
                 log("MESH speaker_track_received id=$id bytes=${payload.size} from=${h.origin}")
                 plan?.takeIf { it.trackId == id }?.let { apply(it) } // the PLAY overtook the track
             }
-            SpeakerKinds.PLAY -> PlayPlan.from(h.meta)?.let { p -> scope.launch { apply(p) } }
+            SpeakerKinds.PLAY -> PlayPlan.from(h.meta)?.let { p -> scope.launch { pausedAtMs = null; apply(p) } }
             SpeakerKinds.STOP -> scope.launch {
                 plan = null
+                pausedAtMs = h.meta["at"]?.toLongOrNull()
                 stopLocal()
             }
             SpeakerKinds.STAT -> stats[h.origin] = Stat(
@@ -141,7 +203,19 @@ class SpeakerPlayer(
     }
 
     private suspend fun apply(p: PlayPlan) {
+        val old = plan
         plan = p
+        val n0 = node()
+        val now0 = n0?.coordinatorTime()
+        if (player != null && state == "playing" && old != null && old.trackId == p.trackId && now0 != null) {
+            // Same timeline (only repeat changed): keep the player going; the follow loop reads the new plan.
+            val a = old.positionAt(now0)
+            val b = p.positionAt(now0)
+            if (a != null && b != null && abs(a - b) < PlayPlan.CORRECT_ABOVE_MS) {
+                runCatching { player?.isLooping = p.loop }
+                return
+            }
+        }
         val t = track
         if (t == null || t.id != p.trackId) {
             state = "waiting for the track"
@@ -160,6 +234,7 @@ class SpeakerPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 setDataSource(t.file.path)
                 isLooping = p.loop
+                if (muted) setVolume(0f, 0f)
                 prepare()
             }
         }
@@ -177,21 +252,33 @@ class SpeakerPlayer(
             state = "playing"
             log("BENCH env=${env()} metric=speaker_start_late_ms value=$late track=${t.id}")
             var tick = 0
+            var speed = 1f
+            var lastSeek = n.localTime()
             while (isActive) {
-                delay(1_000)
+                delay(500)
                 val now = n.coordinatorTime() ?: continue
-                val expected = p.positionAt(now) ?: break
-                val err = PlayPlan.error(mp.currentPosition.toLong(), expected, p.durationMs, p.loop)
+                val cur = plan ?: break // the plan can be swapped for one on the same timeline (repeat on/off)
+                val expected = cur.positionAt(now) ?: break
+                val err = PlayPlan.error(mp.currentPosition.toLong(), expected, cur.durationMs, cur.loop)
                 lastErrorMs = err
-                if (abs(err) > PlayPlan.CORRECT_ABOVE_MS) {
+                if (abs(err) > PlayPlan.SEEK_ABOVE_MS && n.localTime() - lastSeek > 5_000) {
+                    // Far off (e.g. the phone was busy): jump, then let it settle before judging again.
                     mp.seekTo(expected, MediaPlayer.SEEK_CLOSEST)
                     seeks++
+                    lastSeek = n.localTime()
+                } else {
+                    // Close: nudge the speed (pitch kept) so the gap closes smoothly, with no jump to hear.
+                    val s = PlayPlan.speedFor(err)
+                    if (s != speed) runCatching { mp.playbackParams = mp.playbackParams.setSpeed(s).setPitch(1f) }.onSuccess { speed = s }
                 }
                 val bound = n.speakerClock.sync.best?.errorBoundMs ?: 0
-                log("BENCH env=${env()} metric=speaker_error_ms value=$err sync_bound_ms=$bound seeks=$seeks track=${t.id}")
-                if (n.coordinator == null && tick++ % 2 == 0) {
+                if (tick % 2 == 0) {
+                    log("BENCH env=${env()} metric=speaker_error_ms value=$err sync_bound_ms=$bound speed=$speed seeks=$seeks track=${t.id}")
+                }
+                if (n.coordinator == null && tick % 4 == 0) {
                     n.hopSend(SpeakerKinds.STAT, meta = mapOf("state" to state, "err" to "$err", "bound" to "$bound"))
                 }
+                tick++
             }
             state = "ended"
         }
@@ -206,6 +293,13 @@ class SpeakerPlayer(
         if (track != null) state = "ready"
     }
 
+    /** Where the group's plan is now; the start position before the start moment, null when it has ended. */
+    private fun positionNow(): Long? {
+        val p = plan ?: return null
+        val now = node()?.coordinatorTime() ?: return p.fromMs
+        return if (now < p.startAtMs) p.fromMs else p.positionAt(now)
+    }
+
     fun json(): JSONObject {
         val n = node()
         val o = JSONObject().put("state", state).put("seeks", seeks)
@@ -213,7 +307,12 @@ class SpeakerPlayer(
         n?.speakerClock?.sync?.best?.let { o.put("syncBoundMs", it.errorBoundMs) }
         o.put("synced", n?.coordinatorTime() != null)
         track?.let { o.put("track", JSONObject().put("id", it.id).put("name", it.name).put("durationMs", it.durationMs).put("from", it.from)) }
-        o.put("playing", plan != null)
+        val pos = positionNow()
+        o.put("playing", pos != null)
+        o.put("paused", plan == null && pausedAtMs != null)
+        o.put("positionMs", pos ?: pausedAtMs ?: if (plan != null) track?.durationMs ?: 0 else 0)
+        o.put("repeat", plan?.loop ?: repeat)
+        o.put("muted", muted)
         val now = System.currentTimeMillis()
         o.put("phones", JSONArray(stats.entries.sortedBy { it.key }.map { (name, s) ->
             JSONObject().put("name", name).put("state", s.state).put("ageS", (now - s.at) / 1000.0)

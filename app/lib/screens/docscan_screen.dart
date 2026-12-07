@@ -14,6 +14,7 @@ import '../ui/permissions.dart';
 import '../widgets/common.dart';
 import '../widgets/task_chart.dart';
 import 'tabs/activity_tab.dart' show AppThemeMono;
+import '../widgets/mesh_bar.dart';
 
 /// Feature #5's flagship plugin, "Document scanner": photos of pages (a register, notices, forms) become crisp
 /// black-and-white scans. Only phones that installed the plugin get the work.
@@ -94,6 +95,9 @@ class _DocScanScreenState extends State<DocScanScreen> {
   bool _thisPhoneOnly = false;
   List<String> _picked = [];
   final List<_Run> _runs = [];
+
+  /// Pages collected for the next scan: camera shots add up one by one, gallery picks add several.
+  final List<String> _tray = [];
 
   @override
   void initState() {
@@ -190,17 +194,40 @@ class _DocScanScreenState extends State<DocScanScreen> {
   Future<void> _take() async {
     if (!await ensurePermission(context, widget.engine, 'camera')) return;
     final x = await _picker.pickImage(source: ImageSource.camera);
-    if (x != null) _start([x.path]);
+    if (x != null && mounted) _addToTray([x.path]);
   }
 
   Future<void> _choose() async {
     final xs = await _picker.pickMultiImage();
     if (xs.isEmpty || !mounted) return;
-    if (xs.length > DocScanScreen.maxPages) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Using the first ${DocScanScreen.maxPages} of ${xs.length} pictures')));
+    _addToTray([for (final x in xs) x.path]);
+  }
+
+  /// Adds pages to the tray, up to [DocScanScreen.maxPages]. After a finished scan the tray starts again: a new document.
+  void _addToTray(List<String> paths) {
+    final room = DocScanScreen.maxPages - (_hasRun ? 0 : _tray.length);
+    if (paths.length > room) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Up to ${DocScanScreen.maxPages} pages: added ${plural(room, 'page')}')));
     }
-    _start([for (final x in xs.take(DocScanScreen.maxPages)) x.path]);
+    setState(() {
+      if (_hasRun) _newScan();
+      _tray.addAll(paths.take(room));
+    });
+  }
+
+  /// A scan has started (or finished) since the tray was last filled.
+  bool get _hasRun => _preparing || _jobId != null || _done != null || _error != null;
+
+  /// Back to collecting pages.
+  void _newScan() {
+    _clear();
+    _tray.clear();
+    _jobId = null;
+    _total = 0;
+    _done = null;
+    _error = null;
+    _saved = false;
   }
 
   Future<void> _start(List<String> paths) async {
@@ -263,7 +290,6 @@ class _DocScanScreenState extends State<DocScanScreen> {
       builder: (context, snap) {
         final state = snap.data;
         final text = Theme.of(context).textTheme;
-        final s = Theme.of(context).colorScheme;
         final withPlugin = [
           for (final w in state?.workers ?? const <WorkerInfo>[])
             if (w.status == WorkerStatus.alive && w.kinds.contains(DocScanScreen.kind)) w.name,
@@ -273,6 +299,7 @@ class _DocScanScreenState extends State<DocScanScreen> {
         final reading = _done != null && _done!.searchable && _pdf == null && _error == null;
         final running = _preparing || (_jobId != null && _done == null && _error == null) || reading;
         final idle = state?.busy == null && !running;
+        final finished = _hasRun && !running;
         final unit = _strips ? 'strip' : 'page';
         final status = _error != null
             ? 'Failed'
@@ -286,18 +313,27 @@ class _DocScanScreenState extends State<DocScanScreen> {
                     '${_done!.thisPhoneOnly ? 'this phone only' : '${plural(_counts.length, 'phone')} worked'}'
                 : _preparing
                     ? 'Preparing ${plural(_picked.length, 'photo')}…'
-                    : _jobId != null
-                        ? 'Scanning… $_received of ${_total == 0 ? '?' : _total} ${unit}s'
-                        : 'Take a photo of a page, or choose several pages';
-        return PageScaffold(
-          title: 'Document scanner',
-          simulated: widget.simulated,
-          bottomBar: Row(children: [
+                    : 'Scanning… $_received of ${_total == 0 ? '?' : _total} ${unit}s';
+
+        // Bottom bar: collect pages, then scan them; after a scan, start a new one.
+        final Widget bottomBar;
+        if (finished) {
+          bottomBar = Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: idle ? () => setState(_newScan) : null,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('New scan'),
+              ),
+            ),
+          ]);
+        } else if (_tray.isEmpty || running) {
+          bottomBar = Row(children: [
             Expanded(
               child: FilledButton.icon(
                 onPressed: idle ? _take : null,
                 icon: const Icon(Icons.photo_camera_rounded),
-                label: const Text('Take photo'),
+                label: const Text('Camera'),
               ),
             ),
             const SizedBox(width: 10),
@@ -305,126 +341,251 @@ class _DocScanScreenState extends State<DocScanScreen> {
               child: OutlinedButton.icon(
                 onPressed: idle ? _choose : null,
                 icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('Choose pages'),
+                label: const Text('Gallery'),
               ),
             ),
-          ]),
-          children: [
-            Text(
-              'Turns photos of pages into clean black-and-white scans: shadows and uneven light removed, easy to read '
-              'and small to send. One page is cut into strips; with several pages, each phone cleans whole pages.',
-              style: text.bodyMedium?.copyWith(color: s.onSurfaceVariant),
+          ]);
+        } else {
+          bottomBar = Row(children: [
+            IconButton.outlined(
+              tooltip: 'Add a page with the camera',
+              onPressed: _tray.length < DocScanScreen.maxPages ? _take : null,
+              icon: const Icon(Icons.photo_camera_rounded),
             ),
+            const SizedBox(width: 8),
+            IconButton.outlined(
+              tooltip: 'Add pages from the gallery',
+              onPressed: _tray.length < DocScanScreen.maxPages ? _choose : null,
+              icon: const Icon(Icons.photo_library_outlined),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: idle ? () => _start(List.of(_tray)) : null,
+                icon: const Icon(Icons.document_scanner_rounded),
+                label: Text('Scan ${plural(_tray.length, 'page')}'),
+              ),
+            ),
+          ]);
+        }
+
+        return PageScaffold(
+          title: 'Document scanner',
+          header: MeshBar(engine: widget.engine, kinds: const {DocScanScreen.kind, 'ocr'}, unit: 'page'),
+          simulated: widget.simulated,
+          bottomBar: bottomBar,
+          children: [
             if (isCoordinator && withPlugin.isEmpty) ...[
-              const SizedBox(height: 12),
               const Notice(
                 tone: Tone.warning,
                 title: 'No phone has the plugin yet',
                 body: 'Install "Document scanner" from Plugins (Sign & share), and accept it on the other phones.',
               ),
-            ] else if (isCoordinator) ...[
-              const SizedBox(height: 10),
-              Text('Phones with the plugin: ${withPlugin.join(', ')}', style: text.bodySmall),
-            ],
-            const SizedBox(height: 12),
-            // Where the next scan runs: the mesh, or this phone alone (the baseline for an honest comparison).
-            SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('On the mesh'), icon: Icon(Icons.hub_outlined)),
-                ButtonSegment(value: true, label: Text('This phone only'), icon: Icon(Icons.smartphone_rounded)),
-              ],
-              selected: {_thisPhoneOnly},
-              showSelectedIcon: false,
-              onSelectionChanged: idle ? (v) => setState(() => _thisPhoneOnly = v.first) : null,
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              secondary: const Icon(Icons.text_snippet_outlined),
-              title: const Text('Make a searchable PDF'),
-              subtitle: const Text('Also reads the text on every page, so you can search and copy it'),
-              value: _searchable,
-              onChanged: idle ? (v) => setState(() => _searchable = v) : null,
-            ),
-            const SizedBox(height: 14),
-            if (_strips && _pages.isNotEmpty)
-              _StripView(page: _pages.first, strips: _stripPieces, showScan: _showScan, showOwners: _showOwners)
-            else if (_pages.isNotEmpty)
-              _PagesGrid(pages: _pages, showOwners: _showOwners, onOpen: _openPage)
-            else
-              const _EmptyPage(),
-            const SizedBox(height: 14),
-            Semantics(liveRegion: true, child: Text(status, style: text.titleSmall)),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Notice(tone: Tone.error, title: 'The scan stopped', body: _error),
-            ],
-            if (_done != null) ...[
               const SizedBox(height: 12),
-              if (_strips) ...[
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Original'), icon: Icon(Icons.image_outlined)),
-                    ButtonSegment(value: true, label: Text('Scan'), icon: Icon(Icons.document_scanner_outlined)),
-                  ],
-                  selected: {_showScan},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (v) => setState(() => _showScan = v.first),
-                ),
-                const SizedBox(height: 10),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text('Tap a page to see it full size, before and after.', style: text.bodySmall),
-                ),
-              Row(children: [
-                Expanded(child: Text('${plural(_pages.length, 'PNG')} · ${_done!.kb} KB', style: text.bodySmall)),
-                FilledButton.tonalIcon(
-                  onPressed: _saved ? null : _saveAll,
-                  icon: Icon(_saved ? Icons.check_rounded : Icons.download_rounded),
-                  label: Text(_saved ? 'Saved' : 'Save to gallery'),
-                ),
-              ]),
-              const SizedBox(height: 8),
-              // Same pages, the other way: the comparison the judges will ask for.
-              OutlinedButton.icon(
-                onPressed: idle && _picked.isNotEmpty
-                    ? () {
-                        setState(() => _thisPhoneOnly = !_done!.thisPhoneOnly);
-                        _start(_picked);
-                      }
-                    : null,
-                icon: Icon(_done!.thisPhoneOnly ? Icons.hub_outlined : Icons.smartphone_rounded),
-                label: Text(_done!.thisPhoneOnly ? 'Scan the same pages on the mesh' : 'Scan the same pages on this phone only'),
+            ],
+            if (!_hasRun) ...[
+              // Step 1: collect pages.
+              if (_tray.isEmpty)
+                const _EmptyPage()
+              else
+                _Tray(paths: _tray, onRemove: (i) => setState(() => _tray.removeAt(i))),
+              const SizedBox(height: 12),
+              _OptionsCard(
+                thisPhoneOnly: _thisPhoneOnly,
+                searchable: _searchable,
+                phones: isCoordinator ? withPlugin.length : null,
+                onWhere: idle ? (v) => setState(() => _thisPhoneOnly = v) : null,
+                onSearchable: idle ? (v) => setState(() => _searchable = v) : null,
               ),
+            ] else ...[
+              // Steps 2 and 3: scanning, then the result.
+              Semantics(liveRegion: true, child: Text(status, style: text.titleSmall)),
+              if (running) ...[
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Notice(tone: Tone.error, title: 'The scan stopped', body: _error),
+              ],
+              if (_pdf != null) ...[
+                const SizedBox(height: 12),
+                _PdfCard(pdf: _pdf!, onOpen: () => _file(false), onShare: () => _file(true), onSendToGroup: _sendToGroup),
+              ],
+              const SizedBox(height: 14),
+              if (_strips && _pages.isNotEmpty)
+                _StripView(page: _pages.first, strips: _stripPieces, showScan: _showScan, showOwners: _showOwners)
+              else if (_pages.isNotEmpty)
+                _PagesGrid(pages: _pages, showOwners: _showOwners, onOpen: _openPage),
+              if (_done != null) ...[
+                const SizedBox(height: 12),
+                if (_strips) ...[
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Original'), icon: Icon(Icons.image_outlined)),
+                      ButtonSegment(value: true, label: Text('Scan'), icon: Icon(Icons.document_scanner_outlined)),
+                    ],
+                    selected: {_showScan},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (v) => setState(() => _showScan = v.first),
+                  ),
+                  const SizedBox(height: 10),
+                ] else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text('Tap a page to see it full size, before and after.', style: text.bodySmall),
+                  ),
+                Row(children: [
+                  Expanded(child: Text('${plural(_pages.length, 'PNG')} · ${_done!.kb} KB', style: text.bodySmall)),
+                  FilledButton.tonalIcon(
+                    onPressed: _saved ? null : _saveAll,
+                    icon: Icon(_saved ? Icons.check_rounded : Icons.download_rounded),
+                    label: Text(_saved ? 'Saved' : 'Save to gallery'),
+                  ),
+                ]),
+              ],
+              // How the work was shared: phones, timeline, and the mesh vs this-phone comparison.
+              const SectionHeader('How it was shared'),
+              if (_total > 0) ...[
+                PhoneShareBar(counts: _counts, total: _total),
+                const SizedBox(height: 12),
+              ],
+              JobTaskChart(
+                log: widget.engine.tasks,
+                kinds: const {DocScanScreen.kind, 'ocr'},
+                label: (sp) => sp.kind == 'ocr' ? 'Text p.${sp.task + 1}' : '${_strips ? 'Strip' : 'Page'} ${sp.task + 1}',
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("Mark each piece with its phone's colour"),
+                value: _showOwners,
+                onChanged: (v) => setState(() => _showOwners = v),
+              ),
+              if (_done != null)
+                // Same pages, the other way: the comparison the judges will ask for.
+                OutlinedButton.icon(
+                  onPressed: idle && _picked.isNotEmpty
+                      ? () {
+                          setState(() => _thisPhoneOnly = !_done!.thisPhoneOnly);
+                          _start(_picked);
+                        }
+                      : null,
+                  icon: Icon(_done!.thisPhoneOnly ? Icons.hub_outlined : Icons.smartphone_rounded),
+                  label: Text(_done!.thisPhoneOnly ? 'Scan the same pages on the mesh' : 'Scan the same pages on this phone only'),
+                ),
+              if (_runs.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _RunsCard(runs: _runs, simulated: widget.simulated),
+              ],
             ],
-            if (_pdf != null) ...[
-              const SizedBox(height: 12),
-              _PdfCard(pdf: _pdf!, onOpen: () => _file(false), onShare: () => _file(true), onSendToGroup: _sendToGroup),
-            ],
-            if (_runs.isNotEmpty) ...[
-              const SectionHeader('This session'),
-              _RunsCard(runs: _runs, simulated: widget.simulated),
-            ],
-            if (_total > 0) ...[
-              const SizedBox(height: 12),
-              PhoneShareBar(counts: _counts, total: _total),
-            ],
-            const SizedBox(height: 16),
-            JobTaskChart(
-              log: widget.engine.tasks,
-              kinds: const {DocScanScreen.kind, 'ocr'},
-              label: (sp) => sp.kind == 'ocr' ? 'Text p.${sp.task + 1}' : '${_strips ? 'Strip' : 'Page'} ${sp.task + 1}',
-            ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text("Mark each piece with its phone's colour"),
-              value: _showOwners,
-              onChanged: (v) => setState(() => _showOwners = v),
-            ),
           ],
         );
       },
+    );
+  }
+}
+
+/// Step 1: the pages collected so far, in order, each one removable.
+class _Tray extends StatelessWidget {
+  const _Tray({required this.paths, required this.onRemove});
+
+  final List<String> paths;
+  final ValueChanged<int> onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('${plural(paths.length, 'page')} ready · add more, or scan', style: text.titleSmall),
+      const SizedBox(height: 10),
+      LayoutBuilder(builder: (context, box) {
+        const gap = 10.0;
+        final columns = box.maxWidth > 600 ? 5 : 3;
+        final w = (box.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(spacing: gap, runSpacing: gap, children: [
+          for (final (i, p) in paths.indexed)
+            SizedBox(
+              width: w,
+              child: AspectRatio(
+                aspectRatio: 3 / 4,
+                child: Stack(fit: StackFit.expand, children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.file(File(p), fit: BoxFit.cover, cacheWidth: 300, gaplessPlayback: true),
+                  ),
+                  Positioned(
+                    left: 6,
+                    bottom: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(color: const Color(0xCC1B1F24), borderRadius: BorderRadius.circular(8)),
+                      child: Text('${i + 1}', style: text.labelSmall?.copyWith(color: Colors.white)),
+                    ),
+                  ),
+                  Positioned(
+                    right: 2,
+                    top: 2,
+                    child: IconButton.filledTonal(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Remove page ${i + 1}',
+                      onPressed: () => onRemove(i),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+        ]);
+      }),
+    ]);
+  }
+}
+
+/// Where the scan runs and whether the text is read too, kept small.
+class _OptionsCard extends StatelessWidget {
+  const _OptionsCard({
+    required this.thisPhoneOnly,
+    required this.searchable,
+    required this.phones,
+    required this.onWhere,
+    required this.onSearchable,
+  });
+
+  final bool thisPhoneOnly;
+  final bool searchable;
+
+  /// Coordinator: phones with the plugin (null on a worker, which can't see them).
+  final int? phones;
+  final ValueChanged<bool>? onWhere;
+  final ValueChanged<bool>? onSearchable;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return AppCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('On the mesh'), icon: Icon(Icons.hub_outlined)),
+            ButtonSegment(value: true, label: Text('This phone only'), icon: Icon(Icons.smartphone_rounded)),
+          ],
+          selected: {thisPhoneOnly},
+          showSelectedIcon: false,
+          onSelectionChanged: onWhere == null ? null : (v) => onWhere!(v.first),
+        ),
+        if (phones != null && phones! > 0 && !thisPhoneOnly) ...[
+          const SizedBox(height: 6),
+          Text('${plural(phones!, 'phone')} with the scanner share the pages', style: text.bodySmall),
+        ],
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.text_snippet_outlined),
+          title: const Text('Searchable PDF'),
+          subtitle: const Text('Read the text too, so it can be searched and copied'),
+          value: searchable,
+          onChanged: onSearchable,
+        ),
+      ]),
     );
   }
 }
@@ -435,15 +596,23 @@ class _EmptyPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    return AspectRatio(
-      aspectRatio: 4 / 3,
+    // Grows with the text (large font sizes) instead of a fixed shape.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 220),
       child: Container(
+        padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(color: const Color(0xFF0B0D0F), borderRadius: BorderRadius.circular(18)),
         child: Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Icon(Icons.document_scanner_outlined, size: 40, color: Color(0xFFA9AFB8)),
             const SizedBox(height: 8),
-            Text('A register, notices, forms…', style: text.bodySmall?.copyWith(color: const Color(0xFFA9AFB8))),
+            Text('Add pages with the camera or from the gallery',
+                textAlign: TextAlign.center,
+                style: text.bodyMedium?.copyWith(color: const Color(0xFFE6E8EB))),
+            const SizedBox(height: 4),
+            Text('Several pages become one clean, searchable PDF',
+                textAlign: TextAlign.center,
+                style: text.bodySmall?.copyWith(color: const Color(0xFFA9AFB8))),
           ]),
         ),
       ),

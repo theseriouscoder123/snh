@@ -18,6 +18,9 @@ import dev.snh26.mesh.job.Ocr
 import dev.snh26.mesh.job.PhotoAnalysis
 import dev.snh26.mesh.job.PhotoLabel
 import dev.snh26.mesh.job.PhotoResult
+import dev.snh26.mesh.job.PhotoShrink
+import dev.snh26.mesh.job.Transcribe
+import dev.snh26.mesh.job.VideoShrink
 import dev.snh26.mesh.job.Sensing
 import dev.snh26.mesh.job.TaskExecutor
 import dev.snh26.mesh.job.TaskKinds
@@ -73,6 +76,10 @@ class Executors(private val ctx: Context, rounds: Int) {
         }
         put(Interpreter.translate("hi", "en"), tr)
         put(Interpreter.translate("en", "hi"), tr)
+        // Media jobs (see MediaWork): heavy CPU / codec work, off the mesh thread.
+        put(PhotoShrink.KIND, TaskExecutor { withContext(Dispatchers.Default) { MediaWork.shrinkPhoto(it) } })
+        put(VideoShrink.KIND, TaskExecutor { withContext(Dispatchers.Default) { MediaWork.transcode(it) } })
+        for (lang in listOf("hi", "en")) put(Transcribe.kind(lang), TaskExecutor { transcribe(it) })
         put(Sensing.SENSE, Sensing.senseExecutor(sensors::read, clock))
         put(Sensing.CAMERA, Sensing.cameraExecutor(sensors::capture))
     }
@@ -86,6 +93,9 @@ class Executors(private val ctx: Context, rounds: Int) {
             add(Ocr.KIND)
         }
         if (hasInternet(ctx)) add(TaskKinds.FETCH)
+        add(PhotoShrink.KIND)
+        if (MediaWork.canEncodeVideo) add(VideoShrink.KIND)
+        speech.sttLanguages().forEach { add(Transcribe.kind(it)) }
         addAll(speech.kinds())
         addAll(sensors.kinds())
     }
@@ -124,6 +134,19 @@ class Executors(private val ctx: Context, rounds: Int) {
             PhotoResult(emptyList(), "", (System.nanoTime() - t0) / 1_000_000, error = e.message ?: e.javaClass.simpleName)
         }
         PhotoAnalysis.encode(result)
+    }
+
+    /** Long-recording transcription: one piece of the recording to text with the offline speech model. */
+    private suspend fun transcribe(task: ByteArray): ByteArray {
+        val t0 = System.nanoTime()
+        val (req, pcm) = Transcribe.readTask(task)
+        val endMs = req.startMs + pcm.size / 2 * 1000L / Transcribe.RATE
+        return try {
+            val text = speech.transcribe(pcm, req.lang)
+            Transcribe.encode(Transcribe.Piece(req.startMs, endMs, text, (System.nanoTime() - t0) / 1_000_000))
+        } catch (e: Exception) {
+            Transcribe.encode(Transcribe.Piece(req.startMs, endMs, ms = (System.nanoTime() - t0) / 1_000_000, error = e.message ?: e.javaClass.simpleName))
+        }
     }
 
     /** Document scanner step two: every line of text on a scanned page, with its box (for the searchable PDF). */

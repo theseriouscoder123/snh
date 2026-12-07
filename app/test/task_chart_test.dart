@@ -55,4 +55,21 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(log.latest({'mandelbrot'})!.running, isFalse);
   });
+
+  test('the task log counts each finished task once per phone, with the total and time', () async {
+    final c = StreamController<JobEvent>();
+    final log = TaskLog(c.stream);
+    Map<Object?, Object?> task(int id, String phone) => {...event, 'taskId': id, 'phone': phone};
+    c.add(const JobStarted('j', 'mandelbrot', 4));
+    for (final e in [task(0, 'Pixel'), task(1, 'A31'), task(2, 'Pixel'), task(2, 'A31')]) {
+      c.add(JobEvent.fromMap(e)!); // task 2 ran twice (tail re-execution): only the first result counts
+    }
+    await Future<void>.delayed(Duration.zero);
+    final j = log.latest({'mandelbrot'})!;
+    expect(j.byPhone, {'Pixel': 2, 'A31': 1});
+    expect([j.total, j.ms], [4, null]);
+    c.add(JobDone('j', 'mandelbrot', 1234, const {}));
+    await Future<void>.delayed(Duration.zero);
+    expect(j.ms, 1234);
+  });
 }

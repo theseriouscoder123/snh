@@ -9,7 +9,9 @@ import '../chat_screen.dart';
 import '../docscan_screen.dart';
 import '../fractal_screen.dart';
 import '../gateway_screen.dart';
-import '../interpreter_screen.dart';
+import '../media/shrink_screen.dart';
+import '../media/transcribe_screen.dart';
+import '../media/video_screen.dart';
 import '../photo_screen.dart';
 import '../plugins_screen.dart';
 import '../relay_screen.dart';
@@ -88,9 +90,6 @@ class HomeTab extends StatelessWidget {
     final gateways = [for (final w in alive) if (w.hasInternet) w.name];
     final mlPhones = alive.where((w) => w.kinds.contains('label')).length;
     final cameras = alive.where((w) => w.kinds.contains('camera')).length;
-    bool any(bool Function(String) test) => alive.any((w) => w.kinds.any(test));
-    final interpreterReady = any((k) => k == 'listen') && any((k) => k.startsWith('stt.')) &&
-        any((k) => k.startsWith('translate.')) && any((k) => k.startsWith('speak.'));
     final busyText = 'Busy: ${state.busy}';
     final text = Theme.of(context).textTheme;
 
@@ -118,16 +117,7 @@ class HomeTab extends StatelessWidget {
           enabled: idle,
           open: () => FractalScreen(engine: engine, simulated: state.simulated),
         ),
-        UseCaseTile(
-          icon: Icons.record_voice_over_rounded,
-          title: 'Live interpreter',
-          art: Art.interpreter,
-          subtitle: 'Hindi ⇄ English, fully offline.',
-          status: !idle ? busyText : (interpreterReady ? 'Every step has a phone' : 'Some steps have no phone yet'),
-          tone: !idle ? Tone.neutral : (interpreterReady ? Tone.success : Tone.warning),
-          enabled: idle,
-          open: () => InterpreterScreen(engine: engine, simulated: state.simulated),
-        ),
+        ..._mediaTiles(enabled: idle, busyText: busyText),
         UseCaseTile(
           icon: Icons.image_search_rounded,
           title: 'Photo triage',
@@ -161,16 +151,8 @@ class HomeTab extends StatelessWidget {
         _relayTile(enabled: true),
         _chatTile(),
         _speakersTile(),
-        _docScanTile(idle: idle, busyText: busyText),
-        UseCaseTile(
-          icon: Icons.extension_rounded,
-          title: 'Plugins',
-          art: Art.plugins,
-          subtitle: 'Add new abilities, safely.',
-          status: state.plugins.isEmpty ? 'None installed yet' : '${plural(state.plugins.length, 'plugin')} installed',
-          tone: state.plugins.isEmpty ? Tone.neutral : Tone.success,
-          open: () => PluginsScreen(engine: engine, initial: state),
-        ),
+        if (_hasScanner) _docScanTile(idle: idle, busyText: busyText),
+        _pluginsTile(),
       ]),
       SectionHeader(
         'Recent activity',
@@ -219,19 +201,13 @@ class HomeTab extends StatelessWidget {
           enabled: active && state.busy == null,
           open: () => FractalScreen(engine: engine),
         ),
+        ..._mediaTiles(enabled: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
         _relayTile(enabled: active || throughOthers != null),
         _chatTile(),
         _speakersTile(),
-        _docScanTile(idle: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
-        UseCaseTile(
-          icon: Icons.extension_rounded,
-          title: 'Plugins',
-          art: Art.plugins,
-          subtitle: 'Add new abilities, safely.',
-          status: state.plugins.isEmpty ? 'None installed yet' : '${plural(state.plugins.length, 'plugin')} installed',
-          tone: state.plugins.isEmpty ? Tone.neutral : Tone.success,
-          open: () => PluginsScreen(engine: engine, initial: state),
-        ),
+        if (_hasScanner)
+          _docScanTile(idle: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
+        _pluginsTile(),
       ]),
       const SectionHeader('This phone offers', top: 16),
       AbilitiesCard(state, engine),
@@ -239,22 +215,85 @@ class HomeTab extends StatelessWidget {
   }
 }
 
-/// Document scanner (feature #5's flagship plugin): opens the scanner once the plugin is installed here, otherwise
-/// Plugins, where it is installed.
 extension on HomeTab {
+  /// The three heavy media jobs: transcription, video shrink, photo shrink. Each tile says how many phones can help.
+  List<Widget> _mediaTiles({required bool enabled, required String busyText}) {
+    final alive = state.workers.where((w) => w.status == WorkerStatus.alive && w.paused == null).toList();
+    int count(bool Function(String) test) => alive.where((w) => w.kinds.any(test)).length;
+    final coordinator = state.role == MeshRole.coordinator;
+    String ready(int n, String what) => !enabled ? busyText : (!coordinator ? 'Ready' : (n == 0 ? 'No phone $what yet' : '${plural(n, 'phone')} $what'));
+    Tone tone(int n) => !enabled ? Tone.neutral : (coordinator && n == 0 ? Tone.warning : Tone.success);
+    final listeners = count((k) => k.startsWith(TranscribeScreen.prefix));
+    final encoders = count((k) => k == VideoScreen.kind);
+    final shrinkers = count((k) => k == ShrinkScreen.kind);
+    return [
+      UseCaseTile(
+        icon: Icons.subtitles_rounded,
+        title: 'Transcribe',
+        art: Art.transcribe,
+        subtitle: 'Long recordings to searchable text, offline.',
+        status: enabled && coordinator && listeners == 0 ? 'Speech models loading (about 10 s)…' : ready(listeners, 'can listen'),
+        tone: tone(listeners),
+        enabled: enabled,
+        open: () => TranscribeScreen(engine: engine, simulated: state.simulated),
+      ),
+      UseCaseTile(
+        icon: Icons.movie_filter_rounded,
+        title: 'Video shrink',
+        art: Art.video,
+        subtitle: 'Re-encode a video smaller, together.',
+        status: ready(encoders, 'can encode'),
+        tone: tone(encoders),
+        enabled: enabled,
+        open: () => VideoScreen(engine: engine, simulated: state.simulated),
+      ),
+      UseCaseTile(
+        icon: Icons.photo_size_select_large_rounded,
+        title: 'Photo shrink',
+        art: Art.shrink,
+        subtitle: 'A batch of photos, small and private.',
+        status: ready(shrinkers, 'ready'),
+        tone: tone(shrinkers),
+        enabled: enabled,
+        open: () => ShrinkScreen(engine: engine, simulated: state.simulated),
+      ),
+    ];
+  }
+
+  /// The Document scanner tile appears once a phone in the mesh has the plugin (this one, or a worker the coordinator
+  /// sees); until then the Plugins tile points to it.
+  bool get _hasScanner =>
+      state.plugins.any((p) => p.kind == DocScanScreen.kind) ||
+      state.workers.any((w) => w.status == WorkerStatus.alive && w.kinds.contains(DocScanScreen.kind));
+
+  Widget _pluginsTile() => UseCaseTile(
+        icon: Icons.extension_rounded,
+        title: 'Plugins',
+        art: Art.plugins,
+        subtitle: 'Add new abilities, safely.',
+        status: !_hasScanner
+            ? 'Document scanner available'
+            : (state.plugins.isEmpty ? 'None installed yet' : '${plural(state.plugins.length, 'plugin')} installed'),
+        tone: !_hasScanner ? Tone.primary : (state.plugins.isEmpty ? Tone.neutral : Tone.success),
+        open: () => PluginsScreen(engine: engine, initial: state),
+      );
+
   /// Multi-hop group chat and files: reaches phones out of the coordinator's range too.
   Widget _chatTile() {
     final reach = state.hop.reachable;
     final far = reach.where((r) => r.hops > 1).length;
-    final unread = state.chat.where((c) => !c.mine).length;
+    final unread = engine.unreadChat(state);
     return UseCaseTile(
       icon: Icons.forum_rounded,
       title: 'Group chat',
-      art: Art.mesh,
+      art: Art.chat,
+      badge: unread,
       subtitle: 'Messages and files that hop phone to phone.',
       status: reach.isEmpty
           ? 'Listening for the group…'
-          : '${plural(reach.length, 'phone')} reachable${far > 0 ? ', $far through others' : ''}${unread > 0 ? ' · $unread received' : ''}',
+          : unread > 0
+              ? '$unread new ${unread == 1 ? 'message' : 'messages'}'
+              : '${plural(reach.length, 'phone')} reachable${far > 0 ? ', $far through others' : ''}',
       tone: reach.isEmpty ? Tone.neutral : Tone.success,
       open: () => ChatScreen(engine: engine),
     );
@@ -265,9 +304,13 @@ extension on HomeTab {
     return UseCaseTile(
       icon: Icons.speaker_group_rounded,
       title: 'Synced speakers',
-      art: Art.mesh,
+      art: Art.speakers,
       subtitle: 'Every phone plays the same track, in step.',
-      status: sp.playing ? 'Playing ${sp.trackName ?? ''}' : (sp.hasTrack ? 'Ready: ${sp.trackName}' : 'No track yet'),
+      status: sp.playing
+          ? 'Playing ${sp.trackName ?? ''}'
+          : sp.paused
+              ? 'Paused: ${sp.trackName}'
+              : (sp.hasTrack ? 'Ready: ${sp.trackName}' : 'No track yet'),
       tone: sp.playing ? Tone.success : Tone.neutral,
       open: () => SpeakersScreen(engine: engine, initial: state),
     );
@@ -279,8 +322,8 @@ extension on HomeTab {
     return UseCaseTile(
       icon: Icons.document_scanner_rounded,
       title: 'Document scanner',
-      art: Art.photos,
-      subtitle: 'A plugin: photo of a page to a clean scan.',
+      art: Art.scanner,
+      subtitle: 'Pages to a clean, searchable PDF.',
       status: !installed ? 'Install the plugin first' : (!idle ? busyText : (phones > 0 ? '${plural(phones, 'phone')} with the plugin' : 'Ready')),
       tone: !installed ? Tone.neutral : (idle ? Tone.success : Tone.neutral),
       enabled: !installed || idle,

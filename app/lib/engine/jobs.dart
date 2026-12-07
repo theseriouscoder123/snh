@@ -35,6 +35,10 @@ sealed class JobEvent {
         });
       case 'error':
         return JobFailed(jobId, m['message'] as String? ?? 'unknown error');
+      case 'media':
+        return MediaEvent(jobId, m['stage'] as String? ?? '', m['kind'] as String? ?? '', {
+          for (final e in m.entries) e.key as String: e.value,
+        });
       case 'utterance':
         return UtteranceStage.fromMap(jobId, m);
       case 'sensing':
@@ -322,6 +326,19 @@ class SensingResult extends JobEvent {
   }
 }
 
+/// Photo shrink, transcription and video shrink: "preparing" (decoding / cutting on this phone) and "done" with the
+/// result (paths, sizes, times). [data] is the event as sent by the engine.
+class MediaEvent extends JobEvent {
+  MediaEvent(super.jobId, this.stage, this.kind, this.data);
+  final String stage;
+  final String kind;
+  final Map<String, Object?> data;
+
+  int intOf(String k) => (data[k] as num?)?.toInt() ?? 0;
+  String? str(String k) => data[k] as String?;
+  bool get thisPhoneOnly => data['thisPhoneOnly'] as bool? ?? false;
+}
+
 class JobFailed extends JobEvent {
   const JobFailed(super.jobId, this.message);
   final String message;
@@ -586,6 +603,7 @@ class JobHistory extends ChangeNotifier {
       case DocScanPrepared():
       case DocScanFinished():
       case DocPdfReady():
+      case MediaEvent():
         return; // too frequent / shown on their own screens
     }
     notifyListeners();
@@ -636,7 +654,7 @@ class TaskLog extends ChangeNotifier {
   void _onEvent(JobEvent e) {
     switch (e) {
       case JobStarted():
-        final j = TaskLogJob(e.jobId, e.kind, ++_seq);
+        final j = TaskLogJob(e.jobId, e.kind, ++_seq)..total = e.total;
         _byId.remove(_byKind[e.kind]?.jobId);
         _byKind[e.kind] = j;
         _byId[e.jobId] = j;
@@ -645,7 +663,9 @@ class TaskLog extends ChangeNotifier {
       case UtteranceStage(span: final s?):
         _byId[e.jobId]?.spans.add(s);
       case JobDone():
-        _byId[e.jobId]?.running = false;
+        _byId[e.jobId]
+          ?..running = false
+          ..ms = e.ms;
       case JobFailed():
         _byId[e.jobId]?.running = false;
       default:
@@ -662,4 +682,19 @@ class TaskLogJob {
   final int seq;
   final List<TaskSpan> spans = [];
   bool running = true;
+
+  /// Tasks in the job, and how long it took once done (null while running or if it failed).
+  int total = 0;
+  int? ms;
+
+  /// Finished tasks per phone (a re-run task counts once, for the phone whose result arrived first).
+  Map<String, int> get byPhone {
+    final seen = <int>{};
+    final m = <String, int>{};
+    for (final s in spans) {
+      if (!seen.add(s.task)) continue;
+      m[s.phone] = (m[s.phone] ?? 0) + 1;
+    }
+    return m;
+  }
 }

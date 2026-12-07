@@ -47,6 +47,7 @@ class PageScaffold extends StatelessWidget {
     this.simulated = false,
     this.actions,
     this.bottomBar,
+    this.header,
   });
 
   final String title;
@@ -57,12 +58,16 @@ class PageScaffold extends StatelessWidget {
   /// A pinned action area (e.g. the main "Run" button), kept above the system navigation.
   final Widget? bottomBar;
 
+  /// Pinned under the title, above the scrolling content: the mesh strip (MeshBar) on feature screens.
+  final Widget? header;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(title), actions: actions),
       body: Column(children: [
         if (simulated) const SimulatedBanner(),
+        ?header,
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(kPagePadding, 8, kPagePadding, 32),

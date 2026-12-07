@@ -7,6 +7,9 @@ import 'package:devicemesh/screens/docscan_screen.dart';
 import 'package:devicemesh/screens/fractal_screen.dart';
 import 'package:devicemesh/screens/gateway_screen.dart';
 import 'package:devicemesh/screens/interpreter_screen.dart';
+import 'package:devicemesh/screens/media/shrink_screen.dart';
+import 'package:devicemesh/screens/media/transcribe_screen.dart';
+import 'package:devicemesh/screens/media/video_screen.dart';
 import 'package:devicemesh/screens/onboarding_screen.dart';
 import 'package:devicemesh/screens/photo_screen.dart';
 import 'package:devicemesh/screens/plugins_screen.dart';
@@ -209,6 +212,9 @@ void main() {
           'speakers': SpeakersScreen(engine: engine, initial: speakerState),
           'speakers-worker': SpeakersScreen(engine: engine, initial: const MeshState()),
           'relay-empty': RelayScreen(engine: engine, prefs: AppPrefs(), initial: const MeshState()),
+          'shrink': ShrinkScreen(engine: engine, simulated: true),
+          'transcribe': TranscribeScreen(engine: engine, simulated: true),
+          'video': VideoScreen(engine: engine, simulated: true),
         };
         for (final MapEntry(key: name, value: page) in pages.entries) {
           await pump(tester, page, dark: dark, text: scale);

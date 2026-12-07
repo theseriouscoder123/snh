@@ -8,7 +8,7 @@ import 'theme.dart';
 /// Infographic-style illustrations, drawn in code: sharp at any size, no image files, and they follow the theme.
 /// Each one shows what the feature does in one picture (phones, links, data), using the same phone colours as the
 /// live screens. Decorative: hidden from screen readers (the text next to them says the same thing).
-enum Art { mesh, fractal, interpreter, photos, sensing, internet, plugins, trust, relay }
+enum Art { mesh, fractal, interpreter, photos, sensing, internet, plugins, trust, relay, scanner, chat, speakers, shrink, transcribe, video }
 
 /// A rounded panel with a soft gradient and the illustration on top.
 class ArtPanel extends StatelessWidget {
@@ -96,6 +96,18 @@ class _ArtPainter extends CustomPainter {
         _trust(canvas);
       case Art.relay:
         _relay(canvas);
+      case Art.scanner:
+        _scanner(canvas);
+      case Art.chat:
+        _chat(canvas);
+      case Art.speakers:
+        _speakers(canvas);
+      case Art.shrink:
+        _shrink(canvas);
+      case Art.transcribe:
+        _transcribe(canvas);
+      case Art.video:
+        _video(canvas);
     }
   }
 
@@ -364,6 +376,191 @@ class _ArtPainter extends CustomPainter {
     cv.drawRRect(card(env, 4), stroke(c.cardEdge, 1.2));
     icon(cv, Icons.sms_rounded, env.center, 12, c.tokens.success);
     badge(cv, home, 15, c.primary, Icons.home_rounded, c.s.onPrimary);
+  }
+
+  /// A shadowy photo of a page goes in, strips cleaned by different phones, and a clean searchable PDF comes out.
+  void _scanner(Canvas cv) {
+    // The photo: a tilted page in uneven light.
+    cv.save();
+    final photoCtr = p(70, 72);
+    cv.translate(photoCtr.dx, photoCtr.dy);
+    cv.rotate(-0.12);
+    final ph = Rect.fromCenter(center: Offset.zero, width: d(70), height: d(92));
+    cv.drawRRect(card(ph, 5), Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [const Color(0xFFD8CFBF), const Color(0xFF8E8676)],
+      ).createShader(ph));
+    for (var i = 0; i < 6; i++) {
+      final y = ph.top + d(16 + i * 12.0);
+      cv.drawLine(Offset(ph.left + d(10), y), Offset(ph.right - d(i.isEven ? 12 : 22), y), stroke(const Color(0xFF4A4438).withValues(alpha: 0.7), 2.4));
+    }
+    cv.restore();
+    icon(cv, Icons.photo_camera_rounded, p(34, 22), 16, c.muted);
+    // Strips on their way, each in the colour of the phone that cleans it.
+    for (var i = 0; i < 3; i++) {
+      final y = 46.0 + i * 20;
+      final r = Rect.fromLTWH(p(126, y).dx, p(126, y).dy, d(52), d(12));
+      cv.drawRRect(card(r, 3), fill(c.card));
+      cv.drawRRect(card(r, 3), stroke(c.phone(i), 2));
+      flow(cv, p(112, y + 6), p(124, y + 6), c.phone(i), n: 1);
+      flow(cv, p(180, y + 6), p(204, y + 6), c.phone(i), n: 2);
+    }
+    // The clean page out: crisp lines, a PDF tag and search.
+    final out = Rect.fromCenter(center: p(250, 72), width: d(70), height: d(92));
+    cv.drawRRect(card(out.inflate(d(4)), 8), fill(c.primary.withValues(alpha: 0.18)));
+    cv.drawRRect(card(out, 5), fill(const Color(0xFFFAFAF7)));
+    for (var i = 0; i < 6; i++) {
+      final y = out.top + d(16 + i * 12.0);
+      cv.drawLine(Offset(out.left + d(10), y), Offset(out.right - d(i.isEven ? 12 : 22), y), stroke(const Color(0xFF15171A), 2.4));
+    }
+    // One word found by search.
+    cv.drawRRect(card(Rect.fromLTWH(out.left + d(8), out.top + d(33), d(30), d(10)), 2), fill(c.primary.withValues(alpha: 0.45)));
+    final tag = Rect.fromLTWH(out.left - d(8), out.bottom - d(22), d(30), d(15));
+    cv.drawRRect(card(tag, 4), fill(c.s.error));
+    label(cv, 'PDF', tag.center, 9, c.s.onError, family: AppTheme.monoFamily);
+    badge(cv, out.topRight + Offset(d(2), d(2)), 12, c.primary, Icons.search_rounded, c.s.onPrimary);
+  }
+
+  /// A message hops phone to phone, reaching a phone out of the first one's range.
+  void _chat(Canvas cv) {
+    final a = p(48, 94), b = p(160, 82), e = p(272, 94);
+    cv.drawLine(a, b, stroke(c.line, 1.6));
+    cv.drawLine(b, e, stroke(c.line, 1.6));
+    flow(cv, a, b, c.phone(0), n: 3);
+    flow(cv, b, e, c.phone(0), n: 3);
+    // Range of the first phone: the last one is outside it.
+    cv.drawCircle(a, d(88), stroke(c.line.withValues(alpha: 0.35), 1.2));
+    phone(cv, a, 38, c.phone(0));
+    phone(cv, b, 38, c.phone(1));
+    phone(cv, e, 38, c.phone(2), glow: true);
+    // Bubbles: a message going out, a photo arriving.
+    void bubble(Rect r, Color bg, {required bool tailLeft}) {
+      cv.drawRRect(card(r, 10), fill(bg));
+      final x = tailLeft ? r.left + d(12) : r.right - d(12);
+      cv.drawPath(
+          Path()
+            ..moveTo(x - d(5), r.bottom - d(1))
+            ..lineTo(x + (tailLeft ? -d(4) : d(4)), r.bottom + d(8))
+            ..lineTo(x + d(5), r.bottom - d(1)),
+          fill(bg));
+    }
+
+    final out = Rect.fromLTWH(p(20, 18).dx, p(20, 18).dy, d(82), d(30));
+    bubble(out, c.primary, tailLeft: true);
+    for (var i = 0; i < 2; i++) {
+      cv.drawLine(Offset(out.left + d(10), out.top + d(11 + i * 9.0)), Offset(out.right - d(i == 0 ? 12 : 30), out.top + d(11 + i * 9.0)),
+          stroke(c.s.onPrimary.withValues(alpha: 0.85), 2.4));
+    }
+    final got = Rect.fromLTWH(p(214, 14).dx, p(214, 14).dy, d(86), d(38));
+    bubble(got, c.card, tailLeft: false);
+    cv.drawRRect(card(got, 10), stroke(c.cardEdge, 1));
+    icon(cv, Icons.image_rounded, Offset(got.left + d(18), got.center.dy), 20, c.phone(3));
+    label(cv, '2 hops', Offset(got.left + d(56), got.center.dy), 11, c.ink, family: AppTheme.monoFamily);
+    badge(cv, b + Offset(0, -d(32)), 10, c.card, Icons.call_split_rounded, c.muted);
+  }
+
+  /// Three phones playing one track at the same moment, kept in step by one shared clock.
+  void _speakers(Canvas cv) {
+    final clock = p(160, 26);
+    final xs = [70.0, 160.0, 250.0];
+    for (var i = 0; i < 3; i++) {
+      final ph = p(xs[i], 96);
+      dashed(cv, clock + Offset(0, d(14)), ph - Offset(0, d(24)), stroke(c.line, 1.4));
+      // Sound waves on both sides, the same on every phone (they play in step).
+      for (final r in [22.0, 30.0]) {
+        final rect = Rect.fromCircle(center: ph, radius: d(r));
+        cv.drawArc(rect, -0.6, 1.2, false, stroke(c.phone(i).withValues(alpha: 0.9 - r / 60), 2.2));
+        cv.drawArc(rect, math.pi - 0.6, 1.2, false, stroke(c.phone(i).withValues(alpha: 0.9 - r / 60), 2.2));
+      }
+      phone(cv, ph, 40, c.phone(i), glow: i == 1);
+      icon(cv, Icons.music_note_rounded, ph + Offset(0, d(3)), 14, Colors.white.withValues(alpha: 0.9));
+    }
+    badge(cv, clock, 14, c.primary, Icons.schedule_rounded, c.s.onPrimary);
+    // The beat they share.
+    final bar = Rect.fromLTWH(p(198, 18).dx, p(198, 18).dy, d(94), d(18));
+    cv.drawRRect(card(bar, 9), fill(c.card));
+    cv.drawRRect(card(bar, 9), stroke(c.cardEdge, 1));
+    label(cv, 'in step', bar.center, 10.5, c.ink, family: AppTheme.monoFamily);
+  }
+
+  /// A stack of big photos goes in, each phone shrinks some, a stack of small ones comes out.
+  void _shrink(Canvas cv) {
+    void photo(Rect r, Color sky) {
+      cv.drawRRect(card(r.inflate(d(3)), 6), fill(c.card));
+      cv.drawRRect(card(r, 4), fill(sky));
+      cv.drawPath(
+          Path()
+            ..moveTo(r.left, r.bottom)
+            ..lineTo(r.left + r.width * 0.4, r.top + r.height * 0.45)
+            ..lineTo(r.left + r.width * 0.65, r.top + r.height * 0.7)
+            ..lineTo(r.right, r.top + r.height * 0.35)
+            ..lineTo(r.right, r.bottom)
+            ..close(),
+          fill(const Color(0xFF1C5A4A)));
+    }
+
+    for (var i = 2; i >= 0; i--) {
+      photo(Rect.fromLTWH(p(22 + i * 8.0, 26 + i * 8.0).dx, p(22 + i * 8.0, 26 + i * 8.0).dy, d(76), d(58)), [const Color(0xFF3B6FA8), const Color(0xFF5A86C2), const Color(0xFF7C9FD0)][i]);
+    }
+    label(cv, '4 MB', p(68, 116), 11, c.muted, family: AppTheme.monoFamily);
+    for (var i = 0; i < 3; i++) {
+      final ph = p(160, 34 + i * 34.0);
+      flow(cv, p(120, 70), ph - Offset(d(14), 0), c.phone(i), n: 2);
+      phone(cv, ph, 28, c.phone(i));
+      flow(cv, ph + Offset(d(14), 0), p(214, 70), c.phone(i), n: 2);
+    }
+    for (var i = 0; i < 3; i++) {
+      photo(Rect.fromLTWH(p(226 + i * 22.0, 56 + (i == 1 ? -8 : 0)).dx, p(226 + i * 22.0, 56 + (i == 1 ? -8 : 0)).dy, d(26), d(20)), const Color(0xFF5A86C2));
+    }
+    label(cv, '300 KB', p(262, 104), 11, c.ink, family: AppTheme.monoFamily);
+  }
+
+  /// A long sound wave cut at its quiet moments; each piece goes to a phone and comes back as lines of text.
+  void _transcribe(Canvas cv) {
+    final y = 36.0;
+    final rnd = math.Random(7);
+    final cuts = [0.0, 96.0, 188.0, 280.0];
+    for (var x = 20.0; x < 300; x += 4) {
+      final quiet = cuts.any((cx) => (x - 20 - cx).abs() < 6);
+      final h = quiet ? 1.5 : 4 + rnd.nextDouble() * 14;
+      final seg = cuts.lastIndexWhere((cx) => x - 20 >= cx).clamp(0, 2);
+      cv.drawLine(p(x, y - h), p(x, y + h), stroke(c.phone(seg), 2.2));
+    }
+    for (final cx in cuts.skip(1).take(2)) {
+      dashed(cv, p(20 + cx, 10), p(20 + cx, 62), stroke(c.muted, 1.2), dash: 3, gap: 3);
+    }
+    for (var i = 0; i < 3; i++) {
+      final at = p(66 + i * 92.0, 98);
+      flow(cv, p(66 + i * 92.0, 58), at - Offset(0, d(18)), c.phone(i), n: 1);
+      cv.drawRRect(card(Rect.fromCenter(center: at, width: d(78), height: d(30)), 6), fill(c.card));
+      cv.drawRRect(card(Rect.fromCenter(center: at, width: d(78), height: d(30)), 6), stroke(c.phone(i), 1.6));
+      for (var l = 0; l < 2; l++) {
+        cv.drawLine(at + Offset(-d(30), d(-6 + l * 10.0)), at + Offset(d(l == 0 ? 30 : 14), d(-6 + l * 10.0)), stroke(c.ink.withValues(alpha: 0.75), 2.2));
+      }
+    }
+    label(cv, '[00:30]', p(158, 128), 10.5, c.primary, family: AppTheme.monoFamily);
+  }
+
+  /// A film strip cut into segments, each re-encoded by a phone, joined back smaller.
+  void _video(Canvas cv) {
+    final strip = Rect.fromLTWH(p(18, 22).dx, p(18, 22).dy, d(284), d(36));
+    cv.drawRRect(card(strip, 6), fill(const Color(0xFF1B1F24)));
+    for (var i = 0; i < 6; i++) {
+      final f = Rect.fromLTWH(strip.left + d(8 + i * 46.0), strip.top + d(7), d(40), d(22));
+      cv.drawRRect(card(f, 3), fill(c.phone(i ~/ 2).withValues(alpha: 0.85)));
+    }
+    for (var x = 0; x < 28; x++) {
+      cv.drawRect(Rect.fromLTWH(strip.left + d(4 + x * 10.0), strip.top + d(2), d(5), d(3)), fill(const Color(0xFF6B7280)));
+      cv.drawRect(Rect.fromLTWH(strip.left + d(4 + x * 10.0), strip.bottom - d(5), d(5), d(3)), fill(const Color(0xFF6B7280)));
+    }
+    for (var i = 0; i < 3; i++) {
+      final ph = p(64 + i * 96.0, 100);
+      flow(cv, p(64 + i * 96.0, 62), ph - Offset(0, d(20)), c.phone(i), n: 2);
+      phone(cv, ph, 34, c.phone(i));
+    }
+    badge(cv, p(292, 104), 13, c.primary, Icons.compress_rounded, c.s.onPrimary);
   }
 
   /// A signed plugin snapping into a phone, checked by a shield.

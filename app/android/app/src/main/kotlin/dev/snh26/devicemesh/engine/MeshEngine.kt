@@ -43,6 +43,9 @@ import dev.snh26.mesh.plugin.PluginShelf
 import dev.snh26.mesh.protocol.Capabilities
 import dev.snh26.mesh.protocol.RelayBoard
 import dev.snh26.mesh.relay.Relay
+import dev.snh26.mesh.job.PhotoShrink
+import dev.snh26.mesh.job.Transcribe
+import dev.snh26.mesh.job.VideoShrink
 import dev.snh26.mesh.relay.RelayMessage
 import dev.snh26.mesh.security.MeshSecret
 import dev.snh26.mesh.transport.FakeNetwork
@@ -80,6 +83,8 @@ object MeshEngine {
     /** Simulator mode only: the in-process network the simulated phones live on. */
     private var simNet: FakeNetwork? = null
     private var simWorkers: List<MeshNode> = emptyList()
+    /** Why the last session ended, when the user didn't end it here ("closed": the coordinator closed the mesh). */
+    private var endedReason: String? = null
     /** "real" on a phone, "emulator" on an emulator, "sim" in simulator mode. Every BENCH line carries it. */
     private var env = "real"
     /** Nearby connection type for this session (A/B test, see NearbyTransport). On every BENCH line. */
@@ -104,6 +109,7 @@ object MeshEngine {
     /** Group chat and files (multi-hop), this session. */
     private lateinit var chat: GroupChat
     private lateinit var speakers: SpeakerPlayer
+    private lateinit var chatNotifier: ChatNotifier
 
     /** Per-job events for Flutter (start / task / done / error). Set by MainActivity; called on the main thread. */
     @Volatile var jobSink: ((Map<String, Any?>) -> Unit)? = null
@@ -148,6 +154,28 @@ object MeshEngine {
     /** This phone offers to send texts right now: allowed by its owner, permission granted, mobile signal. */
     private fun canText() = relaySender && relayRadio.smsPermitted() && relayRadio.inService
 
+    /** This phone's texting state for Relay, in the order the owner has to fix it. */
+    private fun smsState() = when {
+        !relayRadio.hasTelephony() -> "no_sms"
+        !relayRadio.smsPermitted() -> "no_permission"
+        !relaySender -> "off"
+        !relayRadio.inService -> "no_signal"
+        else -> "ready"
+    }
+    private const val SMS_STATE = "sms.state."
+
+    /**
+     * "Send a test text" on this phone: straight from this SIM to [to], no mesh involved, so the owner can check
+     * permission, SIM and number before relying on it. The number and text are never logged.
+     */
+    suspend fun relayTest(to: String): String? {
+        val number = to.filterNot { it == ' ' || it == '-' }
+        if (!Relay.validNumber(number)) return "not a phone number"
+        val error = relayRadio.sendSms(number, "PhoneNix test: this phone can send texts for the group.")
+        log("MESH relay_test ok=${error == null}${error?.let { " error=${it.replace(' ', '_')}" } ?: ""}")
+        return error
+    }
+
     private fun loadTrust() = prefs().let { p ->
         TrustPolicy(
             pausedByUser = p.getBoolean("pausedByUser", false),
@@ -187,6 +215,7 @@ object MeshEngine {
             relaySender = prefs().getBoolean("relaySender", false)
         }
         if (!::chat.isInitialized) chat = GroupChat(java.io.File(app.filesDir, "chat"))
+        if (!::chatNotifier.isInitialized) chatNotifier = ChatNotifier(app)
         if (!::speakers.isInitialized) speakers = SpeakerPlayer(java.io.File(app.filesDir, "speakers"), scope, { node }, { env }, ::log)
         if (!::plugins.isInitialized) {
             plugins = PluginShelf(java.io.File(app.filesDir, "plugins"), ::webRuntime, log = ::log)
@@ -232,7 +261,9 @@ object MeshEngine {
             batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             charging = bm.isCharging,
             netType = "nearby",
-            kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds() + listOfNotNull(TaskKinds.SMS.takeIf { canText() }),
+            kinds = (executors?.kinds() ?: listOf(TaskKinds.HASH)) + plugins.kinds() + listOfNotNull(TaskKinds.SMS.takeIf { canText() }) +
+                // Not a task kind: tells the coordinator WHY this phone can or can't text (Relay shows it per phone).
+                "${SMS_STATE}${smsState()}",
             paused = paused,
         )
     }
@@ -250,6 +281,7 @@ object MeshEngine {
         extendedRange: Boolean = false,
     ) {
         if (this.role != null) return
+        endedReason = null
         this.extendedRange = extendedRange || simulated
         radio = if (nonDisruptive) "non_disruptive" else "balanced"
         this.role = role
@@ -310,6 +342,10 @@ object MeshEngine {
                 onClosed = {
                     log("MESH mesh_closed_by_coordinator")
                     note("warn", "The coordinator closed the mesh for everyone")
+                    // Nothing more to do here: stop, and the app goes back to the start screen and says why. Only an
+                    // explicit close does this; losing the coordinator still means failover.
+                    endedReason = "closed"
+                    main.post { if (MeshEngine.role == Role.WORKER) stop() }
                 },
                 onHop = ::onHop,
             )
@@ -465,6 +501,7 @@ object MeshEngine {
     fun stop() {
         scope.coroutineContext.cancelChildren() // ends heartbeats, event collection and any running action
         speakers.clear()
+        chatNotifier.clear()
         transport?.stop()
         transport = null
         simNet = null
@@ -645,6 +682,7 @@ object MeshEngine {
         if (!chat.receive(h, payload, hops)) return
         log("MESH hop_delivered kind=${h.kind} from=${h.origin} hops=$hops bytes=${payload.size}")
         if (h.kind == HopKinds.FILE) note("info", "${h.origin} shared a file (${payload.size / 1024} KB, $hops ${if (hops == 1) "hop" else "hops"})")
+        chatNotifier.onMessage(h.origin, if (h.kind == HopKinds.CHAT) payload.decodeToString().take(200) else "Shared ${GroupChat.safeName(h.meta["name"])}")
     }
 
     // ---------- Synced speakers (see SpeakerPlayer) ----------
@@ -653,6 +691,14 @@ object MeshEngine {
     suspend fun speakerLoad(path: String?, name: String?): String? = withContext(meshDispatcher) { speakers.load(path, name) }
     suspend fun speakerPlay(): String? = withContext(meshDispatcher) { speakers.play() }
     fun speakerStop() = scope.launch { speakers.stop() }
+    suspend fun speakerResume(fromMs: Long): String? = withContext(meshDispatcher) { speakers.play(fromMs) }
+    suspend fun speakerPause(): String? = withContext(meshDispatcher) { speakers.pause() }
+    suspend fun speakerSeek(toMs: Long): String? = withContext(meshDispatcher) { speakers.seek(toMs) }
+    suspend fun speakerRepeat(on: Boolean): String? = withContext(meshDispatcher) { speakers.setRepeat(on) }
+    fun speakerMute(on: Boolean) = speakers.mute(on)
+
+    /** The app came to the front: chat messages are seen there, so the notification goes. */
+    fun appOpened() { if (::chatNotifier.isInitialized) chatNotifier.clear() }
 
     fun sendChat(text: String) = scope.launch {
         val n = node ?: return@launch
@@ -863,14 +909,17 @@ object MeshEngine {
             val plain = Ocr.plainText(texts.map { it ?: Ocr.PageText(0, 0, emptyList()) })
             val txt = withContext(Dispatchers.IO) { java.io.File(dir, "PhoneNix-scan-$stamp.txt").apply { writeText(plain) } }
             val pdfMs = clock() - t1
-            bench("ocr_ms", ocrMs, "where=$where pages=${pngs.size} words=$words failed=$failed phones=$phones")
+            val byPhone = if (thisPhoneOnly) mapOf(deviceName to pngs.size) else coordinator?.let { c -> c.tasksCompletedBy().mapKeys { c.nameOf(it.key) } } ?: emptyMap<String, Int>()
+            // Phones that actually read a page (not just the ones able to): what the screen says.
+            val readers = byPhone.count { it.value > 0 }.coerceAtLeast(1)
+            bench("ocr_ms", ocrMs, "where=$where pages=${pngs.size} words=$words failed=$failed phones=$phones readers=$readers")
             bench("scan_pdf_ms", scanMs + ocrMs + pdfMs, "where=$where pages=${pngs.size} scan_ms=$scanMs ocr_ms=$ocrMs pdf_ms=$pdfMs phones=$phones")
             note("done", "Searchable PDF ready: ${pngs.size} pages, $words words, text read in ${"%.1f".format(ocrMs / 1000.0)} s")
             emit(mapOf("type" to "done", "jobId" to id, "kind" to Ocr.KIND, "ms" to ocrMs,
-                "byPhone" to if (thisPhoneOnly) mapOf(deviceName to pngs.size) else coordinator?.let { c -> c.tasksCompletedBy().mapKeys { c.nameOf(it.key) } } ?: emptyMap<String, Int>()))
+                "byPhone" to byPhone))
             emit(mapOf("type" to "docpdf", "jobId" to scanId, "pdf" to pdf.path, "txt" to txt.path, "pages" to pngs.size,
                 "words" to words, "failed" to failed, "ocrMs" to ocrMs, "totalMs" to scanMs + ocrMs + pdfMs,
-                "kb" to pdf.length() / 1024, "thisPhoneOnly" to thisPhoneOnly, "phones" to phones, "preview" to plain.take(1500)))
+                "kb" to pdf.length() / 1024, "thisPhoneOnly" to thisPhoneOnly, "phones" to readers, "preview" to plain.take(1500)))
         } catch (e: Exception) {
             log("MESH ocr_failed error=${e.javaClass.simpleName}:${e.message}")
             emit(mapOf("type" to "error", "jobId" to id, "message" to (e.message ?: e.javaClass.simpleName)))
@@ -932,6 +981,151 @@ object MeshEngine {
             }
         }
     }
+
+    // ---------------- Media jobs: photo shrink, transcription, video shrink (see MediaWork) ----------------
+
+    /**
+     * Runs a prepared media job: on the mesh ([meshRun]) or, for the honest baseline, one task after another on this
+     * phone with the same executor and no radio. Returns the results and which phone did how many.
+     */
+    private suspend fun runMedia(job: MeshJob, thisPhoneOnly: Boolean): Pair<List<ByteArray>, Map<String, Int>> {
+        if (!thisPhoneOnly) {
+            val out = meshRun(job)
+            val by = coordinator?.let { c -> c.tasksCompletedBy().mapKeys { c.nameOf(it.key) } } ?: emptyMap<String, Int>()
+            return out to by
+        }
+        val exec = executors?.byKind?.get(job.kind)?.takeIf { job.kind in (executors?.kinds() ?: emptyList()) }
+            ?: error("This phone can't run this job")
+        val t0 = clock()
+        val out = job.inputs.mapIndexed { i, input ->
+            val start = clock()
+            exec.execute(input).also { o ->
+                emitTask(job.id, i, deviceName, job.kind, o, clock() - start, stage = 0, final = true, startMs = start - t0, endMs = clock() - t0)
+            }
+        }
+        return out to mapOf(deviceName to out.size)
+    }
+
+    /** Shared shape of the three media jobs: prepare (on this phone), share out, finish; events for the screen. */
+    private fun mediaJob(
+        label: String, kind: String, thisPhoneOnly: Boolean,
+        prepare: suspend (id: String) -> MeshJob,
+        finish: suspend (id: String, results: List<ByteArray>, prepMs: Long, runMs: Long, byPhone: Map<String, Int>) -> Map<String, Any?>,
+    ) {
+        if (busy != null) {
+            emit(mapOf("type" to "error", "jobId" to kind, "message" to "The mesh is busy: ${busy}"))
+            return
+        }
+        busy = if (thisPhoneOnly) "$label (this phone)" else label
+        val id = "$kind-${clock()}"
+        scope.launch {
+            try {
+                emit(mapOf("type" to "media", "stage" to "preparing", "jobId" to id, "kind" to kind))
+                val t0 = clock()
+                val job = withContext(Dispatchers.Default) { prepare(id) }
+                val prepMs = clock() - t0
+                emit(mapOf("type" to "start", "jobId" to id, "kind" to job.kind, "total" to job.inputs.size))
+                note("job", "Started ${label.lowercase()}${if (thisPhoneOnly) " on this phone only" else ""}: ${job.inputs.size} tasks")
+                val t1 = clock()
+                val (results, byPhone) = runMedia(job, thisPhoneOnly)
+                val runMs = clock() - t1
+                val extra = withContext(Dispatchers.Default) { finish(id, results, prepMs, runMs, byPhone) }
+                emit(mapOf("type" to "done", "jobId" to id, "kind" to job.kind, "ms" to runMs, "byPhone" to byPhone))
+                emit(mapOf("type" to "media", "stage" to "done", "jobId" to id, "kind" to kind, "thisPhoneOnly" to thisPhoneOnly,
+                    "prepMs" to prepMs, "runMs" to runMs, "phones" to byPhone.count { it.value > 0 }.coerceAtLeast(1)) + extra)
+                note("done", "${label} finished in ${"%.1f".format((clock() - t0) / 1000.0)} s")
+            } catch (e: Throwable) {
+                log("MESH ${kind}_failed error=${e.javaClass.simpleName}")
+                emit(mapOf("type" to "error", "jobId" to id, "message" to (e.message ?: e.javaClass.simpleName)))
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    private fun mediaDir(name: String) = java.io.File(app.cacheDir, name).apply { mkdirs() }
+
+    /** Batch photo shrink: [paths] → JPEGs with the long side [maxSide], no metadata, faces blurred if asked. */
+    fun shrinkJob(paths: List<String>, maxSide: Int, quality: Int, blurFaces: Boolean, thisPhoneOnly: Boolean) =
+        mediaJob("Photo shrink", PhotoShrink.KIND, thisPhoneOnly,
+            prepare = { id ->
+                val photos = withContext(Dispatchers.IO) { paths.map { java.io.File(it).readBytes() } }
+                PhotoShrink.job(id, PhotoShrink.Request(maxSide, quality, blurFaces = blurFaces), photos, paths.map(MediaWork::photoRotation))
+            },
+            finish = { id, results, prepMs, runMs, byPhone ->
+                val dir = mediaDir("shrink").apply { listFiles()?.forEach { if (!it.name.startsWith(id)) it.delete() } }
+                var inBytes = 0L
+                var outBytes = 0L
+                var failed = 0
+                var faces = 0
+                val files = results.mapIndexedNotNull { i, r ->
+                    val (res, jpeg) = PhotoShrink.readResult(r)
+                    inBytes += res.inBytes
+                    faces += res.faces
+                    if (res.error != null || jpeg.isEmpty()) { failed++; null }
+                    else { outBytes += jpeg.size; java.io.File(dir, "$id-PhoneNix-${i + 1}.jpg").apply { writeBytes(jpeg) }.path }
+                }
+                val where = if (thisPhoneOnly) "this_phone" else "mesh"
+                bench("shrink_ms", runMs, "where=$where photos=${paths.size} in_kb=${inBytes / 1024} out_kb=${outBytes / 1024} " +
+                    "max_side=$maxSide quality=$quality blur=$blurFaces failed=$failed prep_ms=$prepMs phones=${byPhone.count { it.value > 0 }}")
+                mapOf("paths" to files, "inBytes" to inBytes, "outBytes" to outBytes, "failed" to failed, "faces" to faces)
+            })
+
+    /** Long-recording transcription of the audio (or video) file at [path], in [lang] ("en" or "hi"). */
+    fun transcribeJob(path: String, lang: String, thisPhoneOnly: Boolean) {
+        var audioMs = 0L
+        mediaJob("Transcription", Transcribe.kind(lang), thisPhoneOnly,
+            prepare = { id ->
+                val samples = MediaWork.decodeAudio(path)
+                require(samples.isNotEmpty()) { "no sound found in this file" }
+                audioMs = samples.size * 1000L / Transcribe.RATE
+                val cuts = Transcribe.cuts(samples)
+                log("MESH transcribe_prepared audio_ms=$audioMs pieces=${cuts.size - 1}")
+                MeshJob(id, Transcribe.kind(lang), (0 until cuts.size - 1).map { i ->
+                    Transcribe.task(Transcribe.Request(lang, cuts[i] * 1000L / Transcribe.RATE), MediaWork.toBytes(samples, cuts[i], cuts[i + 1]))
+                })
+            },
+            finish = { id, results, prepMs, runMs, byPhone ->
+                val pieces = results.map { Transcribe.decode(it) }
+                val text = Transcribe.transcript(pieces)
+                val words = pieces.sumOf { p -> p.text.split(' ').count { it.isNotBlank() } }
+                val failed = pieces.count { it.error != null }
+                val txt = java.io.File(mediaDir("transcribe"), "PhoneNix-transcript-${id.substringAfterLast('-')}.txt").apply { writeText(text) }
+                val where = if (thisPhoneOnly) "this_phone" else "mesh"
+                bench("transcribe_ms", runMs, "where=$where lang=$lang audio_ms=$audioMs pieces=${pieces.size} words=$words failed=$failed " +
+                    "decode_ms=$prepMs phones=${byPhone.count { it.value > 0 }}")
+                mapOf("txt" to txt.path, "audioMs" to audioMs, "words" to words, "failed" to failed,
+                    "pieces" to pieces.map { mapOf("startMs" to it.startMs, "endMs" to it.endMs, "text" to it.text, "error" to it.error) })
+            })
+    }
+
+    /** Video shrink: [path] re-encoded at [quality] bits per pixel per frame, segments shared across the phones. */
+    fun videoShrinkJob(path: String, quality: Double, thisPhoneOnly: Boolean) {
+        var src: MediaWork.Source? = null
+        mediaJob("Video shrink", VideoShrink.KIND, thisPhoneOnly,
+            prepare = { id ->
+                val phones = coordinator?.snapshot()?.count { it.status == NodeStatus.ALIVE && VideoShrink.KIND in it.caps.kinds } ?: 3
+                // About two segments per phone, so a slow phone holds up less of the end.
+                val s = MediaWork.splitVideo(path, if (thisPhoneOnly) 4 else (phones * 2).coerceIn(2, 16), quality)
+                src = s
+                log("MESH vshrink_prepared segments=${s.tasks.size} in_kb=${s.inBytes / 1024} duration_ms=${s.durationUs / 1000} size=${s.width}x${s.height}")
+                MeshJob(id, VideoShrink.KIND, s.tasks)
+            },
+            finish = { id, results, prepMs, runMs, byPhone ->
+                val s = src!!
+                val t = clock()
+                val out = MediaWork.join(s, results, java.io.File(mediaDir("vshrink").apply { listFiles()?.forEach { it.delete() } }, "PhoneNix-video-${id.substringAfterLast('-')}.mp4"))
+                val joinMs = clock() - t
+                val where = if (thisPhoneOnly) "this_phone" else "mesh"
+                bench("vshrink_ms", runMs, "where=$where segments=${results.size} in_kb=${s.inBytes / 1024} out_kb=${out.length() / 1024} " +
+                    "duration_ms=${s.durationUs / 1000} size=${s.width}x${s.height} split_ms=$prepMs join_ms=$joinMs phones=${byPhone.count { it.value > 0 }}")
+                mapOf("path" to out.path, "inBytes" to s.inBytes, "outBytes" to out.length(), "durationMs" to s.durationUs / 1000,
+                    "width" to s.width, "height" to s.height, "joinMs" to joinMs, "segments" to results.size)
+            })
+    }
+
+    /** Saves a finished photo or video to the phone's gallery (Pictures/PhoneNix or Movies/PhoneNix). */
+    fun saveMedia(path: String): String? = runCatching { PageImage.saveToGallery(app, java.io.File(path)) }.getOrElse { it.message ?: "could not save" }
 
     /** Copies a finished scan to Pictures/PhoneNix. Returns null when saved, otherwise the reason. */
     fun saveScan(path: String): String? = runCatching { PageImage.saveToGallery(app, java.io.File(path)) }.getOrElse { "could not save" }
@@ -1276,6 +1470,16 @@ object MeshEngine {
                 mapOf("page" to item, "words" to t.words, "error" to t.error)
             } ?: emptyMap()
             kind == TaskKinds.FETCH -> mapOf("result" to output.decodeToString())
+            // Media jobs: a short summary of each finished task for the live list (never the media itself).
+            kind == PhotoShrink.KIND -> runCatching { PhotoShrink.readResult(output).first }.getOrNull()?.let { r ->
+                mapOf("result" to "${r.inBytes}|${r.outBytes}|${r.faces}|${r.error ?: ""}")
+            } ?: emptyMap()
+            kind.startsWith("transcribe.") -> runCatching { Transcribe.decode(output) }.getOrNull()?.let { p ->
+                mapOf("result" to (p.error?.let { "Error: $it" } ?: p.text))
+            } ?: emptyMap()
+            kind == VideoShrink.KIND -> runCatching { VideoShrink.readResult(output).first }.getOrNull()?.let { e ->
+                mapOf("result" to (e.error?.let { "Error: $it" } ?: "${e.samples.size} frames"))
+            } ?: emptyMap()
             else -> emptyMap()
         }
         emit(base + extra)
@@ -1314,6 +1518,7 @@ object MeshEngine {
         val log = synchronized(logLines) { JSONArray(logLines.toList()) }
         JSONObject()
             .put("role", role?.name ?: JSONObject.NULL)
+            .put("ended", endedReason ?: JSONObject.NULL)
             .put("name", deviceName)
             .put("busy", busy ?: JSONObject.NULL)
             .put("connected", worker?.connectedTo != null)
@@ -1358,13 +1563,13 @@ object MeshEngine {
             .put("chat", chat.json())
             .put("speakers", speakers.json())
             .put("thermal", thermal())
-            .put("inUse", JSONArray(activity.running().mapNotNull { k ->
+            .put("inUse", JSONArray((activity.running().mapNotNull { k ->
                 when (k) {
                     Interpreter.LISTEN, Sensing.SENSE -> "microphone"
                     Sensing.CAMERA -> "camera"
                     else -> null
                 }
-            }.distinct()))
+            } + listOfNotNull("microphone".takeIf { VoiceRecorder.recording })).distinct()))
             .put("ranHere", JSONArray(activity.entries().takeLast(60).asReversed().map { e ->
                 JSONObject().put("t", (e.at - sessionStart) / 1000.0).put("what", kindLabel(e.kind)).put("ms", e.ms)
                     .put("ok", e.ok).put("error", e.error ?: JSONObject.NULL)
@@ -1391,6 +1596,9 @@ object MeshEngine {
         TaskKinds.FETCH -> "shared internet"
         TaskKinds.LABEL -> "photo triage"
         Ocr.KIND -> "text recognition"
+        PhotoShrink.KIND -> "photo shrink"
+        VideoShrink.KIND -> "video shrink"
+        Transcribe.kind("en"), Transcribe.kind("hi") -> "transcription"
         TaskKinds.HASH -> "hash job"
         Sensing.SENSE -> "room snapshot (mic level, light, motion)"
         Sensing.CAMERA -> "camera photo"

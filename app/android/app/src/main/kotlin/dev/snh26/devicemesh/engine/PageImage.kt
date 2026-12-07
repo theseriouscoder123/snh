@@ -63,12 +63,14 @@ object PageImage {
      */
     fun saveToGallery(ctx: Context, file: File): String? {
         if (Build.VERSION.SDK_INT < 29) return "saving needs Android 10 or newer"
+        val video = file.extension.lowercase() == "mp4"
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PhoneNix")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, when (file.extension.lowercase()) { "jpg", "jpeg" -> "image/jpeg"; "mp4" -> "video/mp4"; else -> "image/png" })
+            put(MediaStore.MediaColumns.RELATIVE_PATH, if (video) "Movies/PhoneNix" else "Pictures/PhoneNix")
         }
-        val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return "could not save"
+        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri = ctx.contentResolver.insert(collection, values) ?: return "could not save"
         ctx.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } ?: return "could not save"
         return null
     }

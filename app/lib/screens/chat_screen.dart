@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -5,6 +8,8 @@ import '../engine/jobs.dart';
 import '../engine/mesh_engine.dart';
 import '../engine/models.dart';
 import '../ui/components.dart';
+import '../ui/permissions.dart';
+import '../widgets/mesh_bar.dart';
 
 /// Group chat and file sharing over the multi-hop layer: messages and files reach every phone in the group, including
 /// phones out of the coordinator's radio range, by hopping phone to phone. Each message shows the way it came.
@@ -23,9 +28,58 @@ class _ChatScreenState extends State<ChatScreen> {
   final _picker = ImagePicker();
   int _shown = 0;
   bool _sending = false;
+  bool _talking = false;
+  bool _hasText = false;
+  final _talkWatch = Stopwatch();
+  Timer? _talkTick;
+
+  /// Push-to-talk: hold the mic, speak, let go to send to the whole group (multi-hop, like any file).
+  Future<void> _talkStart() async {
+    if (_talking || _sending) return;
+    if (!await ensurePermission(context, widget.engine, 'microphone')) return;
+    final error = await widget.engine.recordStart('voice-${DateTime.now().millisecondsSinceEpoch}');
+    if (!mounted) return;
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Can\'t record: $error')));
+      return;
+    }
+    _talkWatch
+      ..reset()
+      ..start();
+    _talkTick = Timer.periodic(const Duration(milliseconds: 250), (_) => setState(() {}));
+    setState(() => _talking = true);
+  }
+
+  Future<void> _talkEnd() async {
+    if (!_talking) return;
+    _talkTick?.cancel();
+    _talkWatch.stop();
+    setState(() => _talking = false);
+    final r = await widget.engine.recordStop();
+    if (!mounted) return;
+    if (r == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Hold the mic while you speak')));
+      return;
+    }
+    final s = (r.ms / 1000).round();
+    setState(() => _sending = true);
+    final error = await widget.engine.sendFile(r.path, name: 'Voice ${s ~/ 60}m${(s % 60).toString().padLeft(2, '0')}s.m4a', mime: 'audio/mp4');
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not sent: $error')));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.engine.chatOpen++; // messages count as seen while this screen is open (no banner, no badge)
+  }
 
   @override
   void dispose() {
+    widget.engine.chatOpen--;
+    _talkTick?.cancel();
+    if (_talking) widget.engine.recordStop();
     _text.dispose();
     _scroll.dispose();
     super.dispose();
@@ -35,18 +89,59 @@ class _ChatScreenState extends State<ChatScreen> {
     final t = _text.text.trim();
     if (t.isEmpty) return;
     _text.clear();
+    setState(() => _hasText = false);
     await widget.engine.sendChat(t);
   }
 
+  /// Attach: a photo from the camera, or several photos and videos at once.
   Future<void> _attach() async {
-    final x = await _picker.pickMedia();
-    if (x == null || !mounted) return;
+    final source = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.photo_camera_rounded),
+            title: const Text('Camera'),
+            subtitle: const Text('Take a photo and send it'),
+            onTap: () => Navigator.pop(context, 'camera'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Photos and videos'),
+            subtitle: const Text('Choose one or several'),
+            onTap: () => Navigator.pop(context, 'gallery'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (source == null || !mounted) return;
+    final List<XFile> files;
+    if (source == 'camera') {
+      if (!await ensurePermission(context, widget.engine, 'camera')) return;
+      final x = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+      files = [?x];
+    } else {
+      files = await _picker.pickMultipleMedia(limit: _maxFiles);
+    }
+    if (files.isEmpty || !mounted) return;
     setState(() => _sending = true);
-    final error = await widget.engine.sendFile(x.path, name: x.name, mime: x.mimeType ?? _mimeOf(x.name));
+    final errors = <String>[];
+    // One after another: each file is split into packets and flooded through the group, so sending them all at once
+    // would only make them compete.
+    for (final x in files.take(_maxFiles)) {
+      final error = await widget.engine.sendFile(x.path, name: x.name, mime: x.mimeType ?? _mimeOf(x.name));
+      if (error != null) errors.add('${x.name}: $error');
+    }
     if (!mounted) return;
     setState(() => _sending = false);
-    if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not sent: $error')));
+    if (errors.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not sent: ${errors.join('; ')}')));
+    }
   }
+
+  static const _maxFiles = 10;
 
   static String _mimeOf(String name) {
     final ext = name.split('.').last.toLowerCase();
@@ -94,6 +189,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           body: Column(children: [
             if (st.simulated) const SimulatedBanner(),
+            MeshBar(engine: widget.engine),
             Expanded(
               child: st.chat.isEmpty
                   ? _Empty(extendedRange: st.hop.extendedRange)
@@ -114,24 +210,52 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 child: Row(children: [
                   IconButton(
-                    tooltip: 'Share a photo or video with the group',
+                    tooltip: 'Share photos or videos with the group',
                     onPressed: _sending ? null : _attach,
                     icon: _sending
                         ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.attach_file_rounded),
                   ),
                   Expanded(
-                    child: TextField(
-                      controller: _text,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: 2000,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Message everyone', counterText: ''),
-                      onSubmitted: (_) => _send(),
-                    ),
+                    child: _talking
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+                            child: Row(children: [
+                              Icon(Icons.fiber_manual_record_rounded, color: s.error, size: 16),
+                              const SizedBox(width: 8),
+                              Text('Recording ${(_talkWatch.elapsedMilliseconds / 1000).toStringAsFixed(0)} s · let go to send',
+                                  style: text.bodyMedium),
+                            ]),
+                          )
+                        : TextField(
+                            controller: _text,
+                            minLines: 1,
+                            maxLines: 4,
+                            maxLength: 2000,
+                            textCapitalization: TextCapitalization.sentences,
+                            decoration: const InputDecoration(hintText: 'Message everyone', counterText: ''),
+                            onChanged: (v) {
+                              if (v.trim().isNotEmpty != _hasText) setState(() => _hasText = v.trim().isNotEmpty);
+                            },
+                            onSubmitted: (_) => _send(),
+                          ),
                   ),
-                  IconButton.filled(tooltip: 'Send', onPressed: _send, icon: const Icon(Icons.send_rounded)),
+                  if (_hasText)
+                    IconButton.filled(tooltip: 'Send', onPressed: _send, icon: const Icon(Icons.send_rounded))
+                  else
+                    // Hold to talk. A plain tap explains how.
+                    GestureDetector(
+                      onLongPressStart: (_) => _talkStart(),
+                      onLongPressEnd: (_) => _talkEnd(),
+                      onLongPressCancel: _talkEnd,
+                      child: IconButton.filled(
+                        tooltip: 'Hold to record a voice message',
+                        style: _talking ? IconButton.styleFrom(backgroundColor: s.error) : null,
+                        onPressed: () => ScaffoldMessenger.of(context)
+                            .showSnackBar(const SnackBar(content: Text('Hold the mic to record, let go to send'))),
+                        icon: Icon(_talking ? Icons.mic_rounded : Icons.mic_none_rounded),
+                      ),
+                    ),
                 ]),
               ),
             ),
@@ -150,8 +274,9 @@ class _Empty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    // Scrolls so it still fits with large text and the keyboard open.
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.forum_outlined, size: 44, color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -218,7 +343,25 @@ class _Bubble extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             if (item.text != null) Text(item.text!, style: text.bodyMedium?.copyWith(color: mine ? s.onPrimaryContainer : null)),
-            if (item.isFile) ...[
+            if (item.isFile && (item.fileMime ?? '').startsWith('audio/'))
+              _VoiceNote(item: item, engine: engine)
+            else if (item.isFile && (item.fileMime ?? '').startsWith('image/')) ...[
+              GestureDetector(
+                onTap: () => _file(context, false),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: Image.file(File(item.filePath!), cacheWidth: 600, fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined)),
+                  ),
+                ),
+              ),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Text('${(item.fileSize / 1024).toStringAsFixed(0)} KB', style: text.bodySmall),
+                TextButton(onPressed: () => _file(context, true), child: const Text('Share')),
+              ]),
+            ] else if (item.isFile) ...[
               Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(_icon(item.fileMime), size: 20),
                 const SizedBox(width: 8),
@@ -243,6 +386,65 @@ class _Bubble extends StatelessWidget {
         'application/pdf' => Icons.picture_as_pdf_outlined,
         _ => Icons.insert_drive_file_outlined,
       };
+}
+
+/// A voice message: play / stop, and its length (from the name the sender gave it).
+class _VoiceNote extends StatefulWidget {
+  const _VoiceNote({required this.item, required this.engine});
+  final ChatItem item;
+  final MeshEngine engine;
+
+  @override
+  State<_VoiceNote> createState() => _VoiceNoteState();
+}
+
+class _VoiceNoteState extends State<_VoiceNote> {
+  static _VoiceNoteState? _playing; // one at a time
+  Timer? _done;
+
+  Future<void> _toggle() async {
+    if (_playing == this) {
+      await widget.engine.stopAudio();
+      _stopped();
+      return;
+    }
+    _playing?._stopped();
+    final ms = await widget.engine.playAudio(widget.item.filePath!);
+    if (ms == null || !mounted) return;
+    setState(() => _playing = this);
+    _done = Timer(Duration(milliseconds: ms + 200), _stopped);
+  }
+
+  void _stopped() {
+    _done?.cancel();
+    if (_playing == this) _playing = null;
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _done?.cancel();
+    if (_playing == this) _playing = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final len = RegExp(r'(\d+)m(\d+)s').firstMatch(widget.item.fileName ?? '');
+    final playing = _playing == this;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton.filledTonal(
+        tooltip: playing ? 'Stop' : 'Play voice message',
+        onPressed: _toggle,
+        icon: Icon(playing ? Icons.stop_rounded : Icons.play_arrow_rounded),
+      ),
+      const SizedBox(width: 8),
+      Icon(Icons.graphic_eq_rounded, color: playing ? Theme.of(context).colorScheme.primary : null),
+      const SizedBox(width: 8),
+      Text(len == null ? 'Voice message' : 'Voice · ${len[1]}:${len[2]}', style: text.bodyMedium),
+    ]);
+  }
 }
 
 /// Mesh tab: who is reachable through the group's links, and how far (multi-hop).

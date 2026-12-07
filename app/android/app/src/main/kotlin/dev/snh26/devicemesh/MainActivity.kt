@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import dev.snh26.devicemesh.engine.MeshEngine
+import dev.snh26.devicemesh.engine.VoiceRecorder
 import dev.snh26.devicemesh.engine.PageImage
 import dev.snh26.devicemesh.engine.Role
 import dev.snh26.devicemesh.engine.missing
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
  * - EventChannel  "dev.snh26.devicemesh/state": the engine state as a JSON string, twice a second.
  */
 class MainActivity : FlutterActivity() {
+    private var voicePlayer: android.media.MediaPlayer? = null
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var stateJob: Job? = null
 
@@ -113,6 +115,12 @@ class MainActivity : FlutterActivity() {
                 "speakerLoad" -> uiScope.launch { result.success(MeshEngine.speakerLoad(call.argument("path"), call.argument("name"))) }
                 "speakerPlay" -> uiScope.launch { result.success(MeshEngine.speakerPlay()) }
                 "speakerStop" -> { MeshEngine.speakerStop(); result.success(null) }
+                "relayTest" -> uiScope.launch { result.success(MeshEngine.relayTest(call.argument<String>("to") ?: "")) }
+                "speakerResume" -> uiScope.launch { result.success(MeshEngine.speakerResume(call.argument<Number>("fromMs")?.toLong() ?: 0L)) }
+                "speakerPause" -> uiScope.launch { result.success(MeshEngine.speakerPause()) }
+                "speakerSeek" -> uiScope.launch { result.success(MeshEngine.speakerSeek(call.argument<Number>("toMs")?.toLong() ?: 0L)) }
+                "speakerRepeat" -> uiScope.launch { result.success(MeshEngine.speakerRepeat(call.argument<Boolean>("on") == true)) }
+                "speakerMute" -> { MeshEngine.speakerMute(call.argument<Boolean>("on") == true); result.success(null) }
                 "pickAudio" -> pickAudio(result)
                 "closeMesh" -> { MeshEngine.closeMesh { result.success(null) } }
                 "setRequireApproval" -> { MeshEngine.setRequireApproval(call.argument<Boolean>("on")!!); result.success(null) }
@@ -122,6 +130,32 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "saveScan" -> { result.success(MeshEngine.saveScan(call.argument("path")!!)) }
+                "saveMedia" -> { result.success(MeshEngine.saveMedia(call.argument("path")!!)) }
+                "shrinkJob" -> {
+                    MeshEngine.shrinkJob(call.argument<List<String>>("paths")!!, call.argument<Int>("maxSide") ?: 1600,
+                        call.argument<Int>("quality") ?: 80, call.argument<Boolean>("blurFaces") == true, call.argument<Boolean>("thisPhoneOnly") == true)
+                    result.success(null)
+                }
+                "transcribeJob" -> {
+                    MeshEngine.transcribeJob(call.argument("path")!!, call.argument("lang") ?: "en", call.argument<Boolean>("thisPhoneOnly") == true)
+                    result.success(null)
+                }
+                "videoShrinkJob" -> {
+                    MeshEngine.videoShrinkJob(call.argument("path")!!, call.argument<Number>("quality")?.toDouble() ?: 0.1,
+                        call.argument<Boolean>("thisPhoneOnly") == true)
+                    result.success(null)
+                }
+                // Voice messages in the chat: one at a time, played on this phone only.
+                "playAudio" -> {
+                    voicePlayer?.release()
+                    voicePlayer = runCatching {
+                        android.media.MediaPlayer().apply { setDataSource(call.argument<String>("path")); prepare(); start() }
+                    }.getOrNull()
+                    result.success(voicePlayer?.duration)
+                }
+                "stopAudio" -> { voicePlayer?.release(); voicePlayer = null; result.success(null) }
+                "recordStart" -> result.success(VoiceRecorder.start(this, call.argument("name") ?: "voice-${System.currentTimeMillis()}"))
+                "recordStop" -> result.success(VoiceRecorder.stop()?.let { (f, ms) -> mapOf("path" to f.path, "ms" to ms) })
                 "approve" -> { MeshEngine.approve(call.argument("id")!!); result.success(null) }
                 // UI preferences (theme, onboarding done, device name): plain key/value, kept across launches.
                 "getUiPrefs" -> {
@@ -295,6 +329,11 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val REQ_AUDIO = 4107
+    }
+
+    override fun onResume() {
+        super.onResume()
+        MeshEngine.appOpened()
     }
 
     override fun onDestroy() {

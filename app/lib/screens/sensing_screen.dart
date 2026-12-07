@@ -9,6 +9,7 @@ import '../engine/models.dart';
 import '../ui/components.dart';
 import '../ui/permissions.dart';
 import '../ui/illustrations.dart';
+import '../widgets/mesh_bar.dart';
 
 /// Feature #6: the phones' sensors and cameras as one instrument. A room snapshot (every phone's noise, light, motion,
 /// battery at the same moment), a remote camera, and a synced capture (every camera at the same moment).
@@ -62,6 +63,7 @@ class _SensingScreenState extends State<SensingScreen> {
         final theme = Theme.of(context);
         return PageScaffold(
           title: 'Sensing',
+          header: MeshBar(engine: widget.engine),
           simulated: widget.simulated,
             children: [
               const FeatureHeader(Art.sensing, 'Read sound, light and motion from every phone at the same moment.'),

@@ -70,10 +70,14 @@ class UseCaseTile extends StatelessWidget {
     this.tone = Tone.success,
     this.enabled = true,
     this.art,
+    this.badge = 0,
   });
 
   /// Illustration shown across the top of the tile (falls back to the icon).
   final Art? art;
+
+  /// A count in the tile's corner, e.g. unread messages (hidden at 0).
+  final int badge;
   final IconData icon;
   final String title;
   final String subtitle;
@@ -92,7 +96,7 @@ class UseCaseTile extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: enabled,
-      label: '$title. $subtitle. $status',
+      label: '$title. ${badge > 0 ? '$badge new. ' : ''}$subtitle. $status',
       excludeSemantics: true,
       child: Card(
         child: InkWell(
@@ -102,7 +106,20 @@ class UseCaseTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (art != null) ArtPanel(art!, height: 96, radius: 0),
+                if (art != null)
+                  Stack(children: [
+                    ArtPanel(art!, height: 96, radius: 0),
+                    if (badge > 0)
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Badge(
+                          largeSize: 22,
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
+                          label: Text(badge > 99 ? '99+' : '$badge'),
+                        ),
+                      ),
+                  ]),
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.all(16),

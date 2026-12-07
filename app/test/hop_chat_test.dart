@@ -1,5 +1,6 @@
 import 'package:devicemesh/engine/jobs.dart';
 import 'package:devicemesh/engine/join_qr.dart';
+import 'package:devicemesh/engine/mesh_engine.dart';
 import 'package:devicemesh/engine/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,5 +96,27 @@ void main() {
     expect([sp.trackMs, sp.errorMs, sp.syncBoundMs, sp.seeks], [30000, -7, 11, 2]);
     expect(sp.phones.single.errorMs, 18);
     expect(MeshState.fromJson({}).speakers.hasTrack, isFalse);
+  });
+
+  test('player state, mesh-closed reason and unread chat count', () {
+    final s = MeshState.fromJson({
+      'role': null,
+      'ended': 'closed',
+      'speakers': {'paused': true, 'positionMs': 4200, 'repeat': true, 'muted': true},
+    });
+    expect(s.running, isFalse);
+    expect(s.ended, 'closed');
+    expect([s.speakers.paused, s.speakers.positionMs, s.speakers.repeat, s.speakers.muted], [true, 4200, true, true]);
+    expect(MeshState.fromJson({}).ended, isNull);
+
+    Map<String, dynamic> msg(String id, bool mine) => {'id': id, 'from': mine ? 'Me' : 'B', 'mine': mine, 'hops': 1, 'text': 'x'};
+    MeshState chat(List<Map<String, dynamic>> items) => MeshState.fromJson({'role': 'WORKER', 'chat': items});
+    final engine = MeshEngine();
+    expect(engine.unreadChat(chat([msg('1', false), msg('2', true), msg('3', false)])), 2);
+    engine.chatOpen++; // the chat screen is open: everything there counts as seen
+    expect(engine.unreadChat(chat([msg('1', false), msg('2', true), msg('3', false)])), 0);
+    engine.chatOpen--;
+    expect(engine.unreadChat(chat([msg('1', false), msg('2', true), msg('3', false), msg('4', false)])), 1);
+    expect(engine.unreadChat(chat([])), 0, reason: 'a new session starts with nothing unread');
   });
 }

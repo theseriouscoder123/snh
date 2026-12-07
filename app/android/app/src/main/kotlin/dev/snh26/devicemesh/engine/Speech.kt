@@ -185,6 +185,32 @@ class Speech(private val ctx: Context, private val log: (String) -> Unit) {
         }
     }
 
+    /** Languages whose speech model is loaded on this phone (long-recording transcription advertises these). */
+    fun sttLanguages(): List<String> = synchronized(models) { models.keys.toList() }
+
+    /**
+     * Long-recording transcription: a piece of tens of seconds may hold several sentences. Vosk hands back each finished
+     * sentence while the audio is fed in, so the audio goes in small steps and every finished sentence is kept (feeding
+     * it all at once would keep only the last one).
+     */
+    suspend fun transcribe(pcm: ByteArray, lang: String): String = withContext(Dispatchers.Default) {
+        val model = synchronized(models) { models[lang] } ?: error("no $lang speech model on this phone")
+        val parts = mutableListOf<String>()
+        Recognizer(model, Interpreter.SAMPLE_RATE.toFloat()).use { r ->
+            val step = Interpreter.SAMPLE_RATE * 2 / 5 // 0.2 s of 16-bit samples
+            var at = 0
+            while (at < pcm.size) {
+                ensureActive()
+                val n = minOf(step, pcm.size - at)
+                val chunk = if (at == 0 && n == pcm.size) pcm else pcm.copyOfRange(at, at + n)
+                if (r.acceptWaveForm(chunk, n)) JSONObject(r.result).optString("text").takeIf { it.isNotBlank() }?.let(parts::add)
+                at += n
+            }
+            JSONObject(r.finalResult).optString("text").takeIf { it.isNotBlank() }?.let(parts::add)
+        }
+        parts.joinToString(" ")
+    }
+
     // ---------------- Microphone ----------------
 
     /**

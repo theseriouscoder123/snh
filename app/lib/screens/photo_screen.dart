@@ -12,6 +12,7 @@ import '../ui/components.dart';
 import '../ui/permissions.dart';
 import '../ui/illustrations.dart';
 import '../widgets/common.dart';
+import '../widgets/mesh_bar.dart';
 import '../widgets/task_chart.dart';
 
 /// Use case E + feature #4: disaster photo triage. Faces are blurred on this phone before a photo goes on the radio;
@@ -189,6 +190,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
       appBar: AppBar(title: const Text('Photo triage')),
       body: Column(children: [
         if (widget.simulated) const SimulatedBanner(),
+        MeshBar(engine: widget.engine, kinds: const {'label'}, unit: 'photo'),
         Expanded(
           child: CustomScrollView(
             slivers: [
@@ -240,13 +242,13 @@ class _PhotoScreenState extends State<PhotoScreen> {
                     ),
                   ],
                   if (_jobId != null && _photos.isNotEmpty) ...[
-                    const SizedBox(height: 12),
+                    const SectionHeader('How the mesh shared it', top: 16),
                     PhoneShareBar(counts: _counts(), total: _photos.length),
-                  ],
-                  const SizedBox(height: 12),
-                  JobTaskChart(log: widget.engine.tasks, kinds: const {'label'}, label: (s) => 'Photo ${s.task + 1}'),
-                  if (_photos.isNotEmpty) ...[
                     const SizedBox(height: 12),
+                    JobTaskChart(log: widget.engine.tasks, kinds: const {'label'}, label: (s) => 'Photo ${s.task + 1}'),
+                  ],
+                  if (_photos.isNotEmpty) ...[
+                    SectionHeader('Photos', top: 16, subtitle: done > 0 ? 'Most urgent first' : null),
                     TextField(
                       controller: _search,
                       decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), labelText: 'Search labels and text'),

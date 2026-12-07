@@ -7,6 +7,9 @@ import '../engine/models.dart';
 import '../ui/app_prefs.dart';
 import '../ui/components.dart';
 import '../ui/illustrations.dart';
+import '../ui/permissions.dart';
+import '../engine/jobs.dart' show phoneColor;
+import '../widgets/mesh_bar.dart';
 
 /// Feature #10, Relay ("one bar of signal"): post a check-in or an SOS from any phone; whichever phone in the group has
 /// mobile signal texts it out. If that phone loses signal, the message waits and the next phone with signal sends it.
@@ -73,9 +76,63 @@ class _RelayScreenState extends State<RelayScreen> {
     }
   }
 
+  /// A phone only offers to text once Android allows it to: ask first, and explain if it can't be allowed.
   Future<void> _setSender(bool on, RelayInfo relay) async {
-    if (on && !relay.smsPermitted) await widget.engine.requestRelayPermission('sms');
+    if (on && !relay.smsPermitted) {
+      final ok = await ensurePermission(context, widget.engine, 'sms');
+      if (!ok) {
+        if (mounted) await _smsHelp();
+        return;
+      }
+    }
     await widget.engine.setRelaySender(on);
+  }
+
+  Future<void> _smsHelp() => showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          icon: const Icon(Icons.sms_failed_rounded),
+          title: const Text('SMS permission is off'),
+          content: const Text('This phone can\'t send texts for the group until Android allows it.\n\n'
+              '1. Open the app\'s settings → Permissions → SMS → Allow.\n'
+              '2. If SMS is greyed out ("restricted setting"): in the app\'s settings tap ⋮ (top right) → '
+              'Allow restricted settings, then try step 1 again.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Not now')),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(c);
+                widget.engine.openAppSettings();
+              },
+              child: const Text('Open settings'),
+            ),
+          ],
+        ),
+      );
+
+  /// Proves this phone's SIM, permission and the number work, before anyone relies on it.
+  Future<void> _test() async {
+    final to = _to.text.trim();
+    if (!_validNumber(to)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter the number to text first')));
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Send a test text?'),
+        content: Text('This phone texts $to once, from its own SIM. Normal SMS charges apply.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Send test')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final error = await widget.engine.relayTest(to);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error == null ? 'Test text sent. Check that it arrived.' : 'Not sent: $error')));
   }
 
   @override
@@ -95,6 +152,7 @@ class _RelayScreenState extends State<RelayScreen> {
         final mine = relay.positions.where((p) => p.phone == state.name).firstOrNull;
         return PageScaffold(
           title: 'Relay',
+          header: MeshBar(engine: widget.engine),
           simulated: widget.simulated,
           children: [
             const FeatureHeader(Art.relay, 'No signal here? Any phone in the group that has one texts your check-in or SOS.'),
@@ -113,8 +171,13 @@ class _RelayScreenState extends State<RelayScreen> {
               onNumberDone: (v) => widget.prefs.setRelayTo(v.trim()),
               locationOff: !relay.locationPermitted,
             ),
+            if (state.role == MeshRole.coordinator && !widget.simulated) ...[
+              const SectionHeader('Phones that can text',
+                  top: 20, subtitle: 'Each phone needs: texting on, SMS permission, and signal'),
+              _PhonesCard(workers: state.workers),
+            ],
             const SectionHeader('This phone', top: 20),
-            _ThisPhone(relay: relay, onSender: (on) => _setSender(on, relay)),
+            _ThisPhone(relay: relay, onSender: (on) => _setSender(on, relay), onTest: _test, onHelp: _smsHelp),
             if (widget.simulated && relay.simSignal.isNotEmpty) ...[
               const SectionHeader('Simulated signal', top: 20, subtitle: 'Simulated phones never send a real text.'),
               _SimSignal(relay: relay, engine: widget.engine),
@@ -208,7 +271,12 @@ class _Compose extends StatelessWidget {
           controller: to,
           keyboardType: TextInputType.phone,
           autofillHints: const [AutofillHints.telephoneNumber],
-          decoration: const InputDecoration(labelText: 'Text my updates to', hintText: '+91 …', prefixIcon: Icon(Icons.call_rounded)),
+          decoration: const InputDecoration(
+            labelText: 'Text my updates to',
+            hintText: '+91 98765 43210',
+            helperText: 'Country code + number. Spaces and dashes are fine.',
+            prefixIcon: Icon(Icons.call_rounded),
+          ),
           onSubmitted: onNumberDone,
           onTapOutside: (_) => onNumberDone(to.text),
         ),
@@ -243,9 +311,11 @@ class _Compose extends StatelessWidget {
 
 /// Whether THIS phone offers to send texts for the group, and why it can't if it can't.
 class _ThisPhone extends StatelessWidget {
-  const _ThisPhone({required this.relay, required this.onSender});
+  const _ThisPhone({required this.relay, required this.onSender, required this.onTest, required this.onHelp});
   final RelayInfo relay;
   final ValueChanged<bool> onSender;
+  final VoidCallback onTest;
+  final VoidCallback onHelp;
 
   @override
   Widget build(BuildContext context) {
@@ -266,7 +336,51 @@ class _ThisPhone extends StatelessWidget {
           title: const Text('Send texts for the group'),
           subtitle: const Text('From this phone\'s SIM, when it has signal. Normal SMS charges apply.'),
         ),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: StatusPill(label, tone: tone, icon: Icons.signal_cellular_alt_rounded)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            StatusPill(label, tone: tone, icon: Icons.signal_cellular_alt_rounded),
+            if (relay.hasTelephony && !relay.smsPermitted)
+              TextButton(onPressed: onHelp, child: const Text('How to allow SMS'))
+            else if (relay.hasTelephony)
+              TextButton.icon(onPressed: onTest, icon: const Icon(Icons.send_to_mobile_rounded), label: const Text('Send a test text')),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Coordinator: every phone's texting state, and what its owner has to do if it can't text.
+class _PhonesCard extends StatelessWidget {
+  const _PhonesCard({required this.workers});
+  final List<WorkerInfo> workers;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final alive = workers.where((w) => w.status == WorkerStatus.alive).toList();
+    return AppCard(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(children: [
+        for (final w in alive)
+          ListTile(
+            leading: CircleAvatar(radius: 6, backgroundColor: phoneColor(w.name)),
+            minLeadingWidth: 12,
+            title: Text(w.isLocal ? '${w.name} (this phone)' : w.name),
+            subtitle: Text(switch (w.smsState) {
+              'ready' => 'Has signal: texts go out from here',
+              'off' => 'Texting is off: turn on "Send texts for the group" on that phone',
+              'no_permission' => 'SMS permission not allowed on that phone',
+              'no_signal' => 'Texting on, but no mobile signal',
+              'no_sms' => 'This phone can\'t send SMS',
+              _ => 'Unknown (older app version?)',
+            }, style: text.bodySmall),
+            trailing: Icon(
+              w.smsState == 'ready' ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+              color: w.smsState == 'ready' ? toneAccent(context, Tone.success) : toneAccent(context, Tone.warning),
+            ),
+          ),
       ]),
     );
   }

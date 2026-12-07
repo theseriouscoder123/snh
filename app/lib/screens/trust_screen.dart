@@ -5,6 +5,7 @@ import '../engine/models.dart';
 import '../ui/components.dart';
 import 'tabs/activity_tab.dart';
 import '../ui/illustrations.dart';
+import '../widgets/mesh_bar.dart';
 
 /// Feature #9: the owner decides when this phone helps the mesh, and sees everything it ran.
 class TrustScreen extends StatelessWidget {
@@ -26,6 +27,7 @@ class TrustScreen extends StatelessWidget {
         final paused = s.pausedReason;
         return PageScaffold(
           title: 'Trust controls',
+          header: MeshBar(engine: engine),
           children: [
             const ArtPanel(Art.trust, height: 140),
             const SizedBox(height: 16),

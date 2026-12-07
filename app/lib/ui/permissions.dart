@@ -165,7 +165,9 @@ Future<bool> ensurePermission(BuildContext context, MeshEngine engine, String gr
     },
   );
   await engine.requestPermissions(group);
-  await resumed.future.timeout(const Duration(seconds: 60), onTimeout: () {});
+  // If Android shows no prompt at all (refused, or blocked as a restricted setting), don't wait for one.
+  final prompt = Future<void>.delayed(const Duration(milliseconds: 1500)).then((_) => paused ? resumed.future : null);
+  await prompt.timeout(const Duration(seconds: 60), onTimeout: () {});
   listener.dispose();
   return (await engine.status()).permissions[group] == PermState.granted;
 }
