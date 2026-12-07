@@ -91,11 +91,27 @@ data class PlayPlan(val trackId: String, val startAtMs: Long, val fromMs: Long, 
         /** Start a little ahead so the PLAY packet reaches every phone (even a few hops away) before the moment comes. */
         const val LEAD_MS = 1_500L
 
-        /**
-         * A player further than this from where it should be gets moved (seek). Below it the difference is not worth a
-         * seek, which itself makes a small glitch.
-         */
+        /** Within this, a player counts as in step (the green number on screen). */
         const val CORRECT_ABOVE_MS = 40L
+
+        /**
+         * Only a player this far off jumps (seek). Found on the emulator: a MediaPlayer seek lands hundreds of ms away
+         * from where it was aimed, so seeking to fix small errors made them worse and stuttered every second.
+         */
+        const val SEEK_ABOVE_MS = 1_000L
+
+        /** Below this the player is left alone (position readings themselves wobble by about this much). */
+        const val DEADBAND_MS = 10L
+
+        /** At most 8 % faster or slower: closes 80 ms per second, and the pitch is kept, so it is barely audible. */
+        const val MAX_NUDGE = 0.08f
+
+        /**
+         * Playback speed that closes [errorMs] smoothly instead of jumping: a player ahead (positive) plays a little
+         * slower, one behind a little faster, aiming to close the gap in about 4 s, within ±[MAX_NUDGE].
+         */
+        fun speedFor(errorMs: Long): Float =
+            if (abs(errorMs) <= DEADBAND_MS) 1f else (1f - errorMs / 4_000f).coerceIn(1f - MAX_NUDGE, 1f + MAX_NUDGE)
 
         /** Player position error, wrapped for a looping track (just before the end vs just after the start). */
         fun error(actualMs: Long, expectedMs: Long, durationMs: Long, loop: Boolean): Long {

@@ -81,4 +81,13 @@ class SpeakerTest {
         assertEquals(4_000, Metronome.durationMs(wav))
         assertEquals((0 until 8).map { it * 4_000 + 1 }, Metronome.clickStarts(wav), "a click every 500 ms")
     }
+
+    @Test
+    fun aSmallGapIsClosedBySpeed_notByJumping() {
+        assertEquals(1f, PlayPlan.speedFor(8), "in step: normal speed")
+        assertTrue(PlayPlan.speedFor(200) < 1f, "ahead: a little slower")
+        assertTrue(PlayPlan.speedFor(-200) > 1f, "behind: a little faster")
+        assertEquals(1f - PlayPlan.MAX_NUDGE, PlayPlan.speedFor(5_000), "never more than the limit")
+        assertEquals(0.95f, PlayPlan.speedFor(200), 0.001f, "200 ms ahead closes in about 4 s")
+    }
 }

@@ -108,6 +108,7 @@ class HopTest {
     private fun TestScope.group(
         extended: Boolean,
         far: List<Pair<String, String>> = listOf("F" to "482913"),
+        coordinator: String = "K",
     ): Pair<FakeNetwork, Map<String, Phone>> {
         val clock = { testScheduler.currentTime }
         val net = FakeNetwork(backgroundScope, clock, FakeNetwork.Config(latencyMeanMs = 40, latencyJitterMs = 10))
@@ -126,10 +127,10 @@ class HopTest {
             phones[name] = p
             return p
         }
-        phone("K", "482913").node.startCoordinator()
+        phone(coordinator, "482913").node.startCoordinator()
         phone("B", "482913").node.startWorker()
         far.forEach { (name, code) ->
-            net.outOfRange("K", name)
+            net.outOfRange(coordinator, name)
             phone(name, code).node.startWorker()
         }
         return net to phones
@@ -191,5 +192,16 @@ class HopTest {
         advanceTimeBy(2_000)
         assertEquals(listOf("hi" to 1), p.getValue("K").got.filter { it.first.kind == HopKinds.CHAT }.map { it.second to it.third })
         assertTrue(p.getValue("F").got.isEmpty(), "control: with no hop links, F is unreachable")
+    }
+
+    @Test
+    fun aCoordinatorWhoseNameSortsFirst_stillAdmitsEveryPhoneInRange() = runTest {
+        // Regression (found in the in-app simulator): the coordinator used to open hop links to phones that sort after
+        // it, which took over their coordinator link, so they never joined.
+        val (_, p) = group(extended = true, coordinator = "A")
+        advanceTimeBy(12_000)
+        val a = p.getValue("A").node
+        assertEquals(setOf("B"), a.coordinator!!.hopPeers().map { it.second }.toSet(), "B joined the coordinator")
+        assertEquals(2, a.hop.reachable().single { it.name == "F" }.hops, "F still reaches it through B")
     }
 }

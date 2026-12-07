@@ -162,7 +162,9 @@ class MeshNode(
     /** Once per session: hop links (extended range) and the "here" beacon. */
     private fun startHop(asCoordinator: Boolean) {
         if (beacons != null) return
-        hopLinks?.start(advertise = !asCoordinator)
+        // The coordinator opens no hop links: every phone in its range is already linked to it directly, and a hop
+        // link to such a phone would take over that phone's coordinator link (two phones share one connection).
+        if (!asCoordinator) hopLinks?.start(advertise = true)
         startClockAsks()
         beacons = scope.launch {
             while (isActive) {
