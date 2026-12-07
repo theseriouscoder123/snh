@@ -4,6 +4,63 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 
 ---
 
+## D-030 — Interpreter off the Home screen; three heavy media jobs, voice messages, SMS readiness, one mesh bar
+**Date:** 6 Dec 2026
+**Decision:**
+- **Live interpreter hidden.** On the 5–6 Dec phone test it did not do its job reliably, so its tile is gone from Home.
+  The code and its tests stay, but it is no longer part of the demo. It is replaced by three jobs where splitting work
+  across phones pays off, because each item is seconds of CPU or hardware-encoder time:
+  - **Transcribe** (long recordings to searchable text, offline). This phone decodes the audio to 16 kHz mono and cuts it
+    about every 30 s, at the quietest 100 ms within ±4 s, so no word is cut in half. Each phone with the Vosk model for
+    that language transcribes some pieces; the text is joined in order with timestamps. Capability: `transcribe.en`,
+    `transcribe.hi`, advertised only when the model is loaded.
+  - **Video shrink.** This phone cuts the compressed video at its keyframes (whole groups of pictures, so every segment
+    decodes on its own, with no re-encode needed to split). Each phone decodes its segments straight into its hardware
+    H.264 encoder's input surface. This phone joins the segments with `MediaMuxer` and copies the sound unchanged. The
+    target bitrate is never above 60 % of the source's, so an already small video can't come out bigger. Capability
+    `vshrink`, only on phones whose encoder handles 1080p.
+  - **Photo shrink.** A batch of photos is resized and recompressed, one photo per task. Re-encoding drops all metadata,
+    including GPS location. Faces can be blurred too.
+  - Each job has a **This phone only** switch and a compare button, so the screen shows the honest baseline. Radio
+    throughput (about 0.4–1.4 MB/s measured earlier) means data-heavy jobs may not beat one phone; that is shown, not hidden.
+- **Push-to-talk voice messages** in the group chat: hold the mic, let go to send (AAC 16 kHz mono, about 4 KB/s), so a
+  voice note is small enough for a multi-hop route.
+- **Relay: SMS readiness per phone.** On the phone test a relay text did not go out, most likely because the chosen phone
+  did not have SMS permission. Each phone now advertises `sms.state.<ready|off|no_permission|no_signal|no_sms>`, and
+  the coordinator lists every phone's state with what to fix. There is a **Send a test text** button (it asks first).
+  Number format: country code and number, for example +91 98765 43210, or a plain 10-digit number. If Android greys
+  out the SMS permission for a sideloaded app: App info → ⋮ → Allow restricted settings.
+- **One mesh bar.** Every feature screen has the same strip pinned under its title: the phones in the group, and for that
+  feature's latest job, the live split by phone and the time taken. Tap it for the full task chart. Each screen also has
+  its own result actions (save, share, send to the group), so it works as a small app.
+**Why:** The participant asked for high-value jobs that show real mesh computing, and for every feature to stand alone
+with the mesh's part clearly visible.
+**Trade-off:** These are new code on the last day. They were tested in mesh-core (`MediaJobsTest`, env=fake) and on the
+emulator simulator (env=sim) before the phone test. No real-phone speed-up is claimed until it is measured.
+
+## D-029 — From demo screens to small apps (feedback from the 5–6 Dec phone test)
+**Date:** 6 Dec 2026
+**Decision:** After the phone test the participant asked for the feature screens to work like small apps, not demos:
+- **Synced speakers:** the coordinator gets a music player: play / pause, a seek bar, restart, stop and repeat
+  (on for the metronome, off for a song). Pause sends STOP with the position, so play resumes there; a seek is a new
+  plan from that position. Turning repeat on or off mid-track sends a new plan *on the same timeline*, which each
+  phone adopts without restarting its player (nothing is heard). Every other phone shows a **now playing** bar under
+  every page, with **Mute this phone** (silent but still in step, so unmuting is instant).
+- **Document scanner:** pages are collected first (camera shots one by one, or several from the gallery, each
+  removable), then scanned together. Several pages were already one text-reading task per page, so the OCR side
+  needed no change. Options (mesh / this phone, searchable PDF) sit in one small card; the task chart stays.
+- **Group chat:** attach from the camera or several photos / videos at once (sent one after another so they don't
+  compete). Unread messages show as a badge on the chat tile, a banner on any other page, and an Android notification
+  when the app is in the background (lock screen shows only "new message"; the text is never logged).
+- **Mesh closed:** when the coordinator closes the mesh, each worker stops, closes whatever page was open and the start
+  screen says why. Only an explicit close does this; losing the coordinator still means failover, so rejoin and
+  failover speed are unchanged.
+- **Home tiles:** the Document scanner tile appears only once a phone in the mesh has the plugin; until then the Plugins
+  tile says it is available. The scanner, chat and speakers tiles got their own illustrations.
+**Why:** Judges see the app working, not just the mechanism. These are UI and control changes on top of the tested
+mechanisms; the measured behaviour (scheduling, clock sync, speed nudging) is unchanged.
+**Trade-off:** More UI to keep explainable; each change is small and local to its screen.
+
 ## D-028 — Synced speakers: one group clock over the mesh, players that correct themselves
 **Date:** 5 Dec 2026
 **Decision:** Every phone plays the same track at the same moment. The coordinator's steady clock (Android
@@ -11,9 +68,11 @@ Newest first. One entry per meaningful decision: what was decided, why, and what
 layer (five quick questions, then one every 3 s) and estimates the offset with **Cristian's algorithm**, keeping the
 answer with the shortest round trip (its error is at most half that round trip, which the screen shows as "clock ±N ms").
 The coordinator sends the track once (TRACK packet, up to 8 MB), then a **play plan**: "start track X at group time T,
-1.5 s from now". Each phone converts T to its own clock, starts its `MediaPlayer` then, and every second compares where
-the player is with where the plan says it should be, **seeking when it is more than 40 ms off**. Each phone reports
-that number to the coordinator, which lists it per phone.
+1.5 s from now". Each phone converts T to its own clock, starts its `MediaPlayer` then, and twice a second compares where
+the player is with where the plan says it should be. A small gap is closed by **nudging the playback speed** (up to
+±8 %, pitch kept); only a gap over 1 s is fixed by a seek, at most every 5 s. (First version seeked whenever it was
+40 ms off; on the emulator a MediaPlayer seek landed hundreds of ms from its target, so it never settled and stuttered
+every second. Found in the 5 Dec emulator run-through.) Each phone reports its error to the coordinator, which lists it.
 **Why:** No internet and no shared clock on the phones, so the mesh has to supply one. Cristian's algorithm is the
 simplest method that gives a stated error bound. A built-in **metronome track** (generated WAV, no file needed) makes
 any timing difference between phones easy to hear.
@@ -57,7 +116,9 @@ range. Group packets (chat, files, Relay check-ins and SOS, presence, speaker cl
   who is reachable, how many hops away and through which neighbour.
 - **Links:** packets ride on the existing coordinator links, plus **hop links** between phones: on Android, Nearby's
   P2P_CLUSTER strategy, with every phone advertising as a relay and linking to up to 4 others (only one of two phones
-  opens a link, so pairs don't get two).
+  opens a link, so pairs don't get two). The coordinator opens no hop links: every phone in its range is already linked
+  to it, and two phones share one connection, so a hop link would take over that phone's coordinator link (found in the
+  5 Dec emulator run-through; regression test `aCoordinatorWhoseNameSortsFirst_stillAdmitsEveryPhoneInRange`).
 - **Security:** a hop link derives its own AES-GCM key from the pairing code and both phones' fresh nonces, and counts
   only after the other phone's sealed hello decrypts, which proves it knows the code. A phone with the wrong code gets no
   link and hears nothing. Packets on coordinator links are accepted only from admitted phones.
@@ -65,7 +126,7 @@ range. Group packets (chat, files, Relay check-ins and SOS, presence, speaker cl
   group's outbox and a phone with signal texts it.
 - **UI:** the Mesh tab shows *Group reach* (each phone, hops, via whom); a worker that is linked only through others is
   told so on Home and on the Relay screen.
-**Status:** implemented and tested in simulation (`env=fake`, `HopTest`, 8 tests): a message walks a line of phones one
+**Status:** implemented and tested in simulation (`env=fake`, `HopTest`, 9 tests, and the in-app simulator): a message walks a line of phones one
 hop at a time; loops deliver once; the hop limit and addressed packets stop where they should; a phone out of the
 coordinator's range chats both ways in 2 hops through the phone in between; its SOS lands in the group's outbox; a phone
 with the wrong code gets nothing; without extended range the far phone is cut off (control). The simulator includes

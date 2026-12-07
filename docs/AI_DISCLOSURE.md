@@ -27,8 +27,9 @@ Add a row **the moment** something is introduced.
 | Open-Meteo Forecast API (web service, no key) | v1 | Use case B: weather fetched through the gateway phone. Attribution shown in-app | CC BY 4.0 (data) | app |
 | Google connectivity check endpoint (`connectivitycheck.gstatic.com/generate_204`) | — | Use case B: internet check | Public endpoint | app |
 | Java Cryptography Architecture (`javax.crypto`: AES-GCM, HMAC-SHA256, PBKDF2; part of the JDK / Android platform) | JDK 17 API / Android 8+ | Mesh security: per-link encryption, key derivation | Platform API (GPL-2.0 with Classpath Exception for OpenJDK; Android: Apache-2.0) | mesh-core |
+| Android media APIs (`MediaExtractor`, `MediaCodec`, `MediaMuxer`, `MediaRecorder`, `MediaPlayer`; part of the Android platform, no library) | Android 8+ | Features #16–19: decode audio for Transcribe, cut / re-encode / join video segments for Video shrink, record and play voice messages | Platform API (Apache-2.0) | app |
 | Sample photos from Wikimedia Commons (14 images, 1280 px) | downloaded 1 Dec 2026 | Use case E demo input (photo analysis); not committed, credits in `sample_photos/CREDITS.md` | CC0 / CC BY 2.0, 4.0 / CC BY-SA 2.0, 4.0 (per image) | demo |
-| Vosk Android (offline speech recognition) | 0.3.75 | Feature #2 live interpreter: speech-to-text on the phone | Apache-2.0 | app |
+| Vosk Android (offline speech recognition) | 0.3.75 | Feature #2 live interpreter (hidden 6 Dec) and feature #16 Transcribe: speech-to-text on the phone | Apache-2.0 | app |
 | JNA (Java Native Access), Android AAR | 5.18.1 | Required by Vosk to call its native library (pinned to the version Vosk is built against) | Apache-2.0 / LGPL-2.1 (dual) | app |
 | Vosk model `vosk-model-small-hi-0.22` (Alpha Cephei) | 0.22 | Hindi speech recognition, bundled in the APK (fetched by `tools/fetch_models.py`, not committed) | Apache-2.0 | app |
 | Vosk model `vosk-model-small-en-us-0.15` (Alpha Cephei) | 0.15 | English speech recognition, bundled in the APK (same) | Apache-2.0 | app |
@@ -52,4 +53,6 @@ Add a row **the moment** something is introduced.
 | Android PdfDocument (platform API) | Android 8+ | Document scanner step two: writes the searchable PDF (scanned page + invisible text layer) | Platform API | app |
 | Android MediaPlayer + Storage Access Framework picker (platform APIs) | Android 8+ | Synced speakers: plays the shared track and lets the coordinator choose an audio file (no storage permission) | Platform API | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |
+| pptxgenjs | 4.0.1 | Generates the submission deck (`tools/deck/build.js`); not part of the app | MIT | tools |
+| Microsoft PowerPoint (desktop, via COM) | Microsoft 365 | Renders the deck to PNG for layout checks, embeds fonts and exports the PDF (`tools/deck/*.ps1`) | Proprietary (participant's licence) | tools |
 

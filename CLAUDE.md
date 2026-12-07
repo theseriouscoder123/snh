@@ -1,7 +1,7 @@
 # CLAUDE.md — SNH'26 App Development Track: DeviceMesh (SNH-AD-04)
 
 You are helping a solo participant build an entry for **SNH'26 (SpectoV National Hackathon), App Development track**.
-Build window: **1–6 Dec 2026**. Submission deadline: **6 Dec 2026, 11:59 pm IST** (aim to submit the evening of 6 Dec
+Build window: **1–8 Dec 2026**. Submission deadline: **8 Dec 2026, 11:59 pm IST** (extended from 6 Dec, announced 6 Dec; aim to submit the evening of 8 Dec
 with a few hours' buffer). Feature plan v2 (9 items, 4 video demos) is in `docs/PLAN.md`.
 Judging is likely remote, so the demo video, README and measured numbers carry most of the score.
 

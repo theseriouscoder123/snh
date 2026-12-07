@@ -32,10 +32,10 @@ field surveys, treks, classrooms and events.
 
 | Expected output (SNH-AD-04) | How PhoneNix does it | Where | Tested by |
 |---|---|---|---|
-| **Multi-device discovery** | Google Nearby Connections (Bluetooth + Wi-Fi, star topology). Join by **QR code** or by typing the pairing code. Workers rejoin on their own after a drop | `engine/NearbyTransport.kt`, `Worker.kt`, `screens/scan_join_screen.dart` | `MeshJobTest` (rejoin, kill → revive), `join_qr_test` |
+| **Multi-device discovery** | Google Nearby Connections (Bluetooth + Wi-Fi): a star around the coordinator, plus **extended range**, where phones out of its range link through the phones in between (multi-hop). Join by **QR code** or by typing the pairing code; a **saved group** rejoins without a code. Workers rejoin on their own after a drop | `engine/NearbyTransport.kt`, `Worker.kt`, `screens/scan_join_screen.dart` | `MeshJobTest` (rejoin, kill → revive), `join_qr_test` |
 | **Capability exchange** | Every heartbeat carries cores, RAM, battery, camera/mic and the **task kinds the phone can run right now** (`fetch` only with working internet, `sms` only with mobile signal and the owner's OK, `stt.hi` only with the Hindi model, plugins only if installed) | `protocol/Protocol.kt`, `engine/Executors.kt` | `UseCaseTest`, `RelayTest`, `PluginMarketTest` |
 | **Workload distribution** | Earliest-estimated-finish scheduling with each phone's **learned speed per task kind**. A 4× slower phone gets about 4× fewer tasks. The coordinator computes too. Pipelines give each stage to a phone that can run it. **"Why this phone?"** explains every decision | `Coordinator.kt` | `SchedulingTest`, `WhyTest`, `PipelineTest` |
-| **Distributed execution** | Pipelines across phones (live interpreter), split work (fractal, photo analysis), surveys (every phone answers for itself), sandboxed **WebAssembly plugins** shared over the mesh | `job/`, `plugin/`, `engine/` | `UseCaseTest`, `InterpreterTest`, `SensingTest`, `PluginMarketTest` |
+| **Distributed execution** | Split work: **long-recording transcription**, **video re-encoding** (segments cut at keyframes, each on a phone's hardware encoder), photo batches, fractal, photo analysis. Pipelines across phones, surveys (every phone answers for itself), sandboxed **WebAssembly plugins** shared over the mesh | `job/`, `plugin/`, `engine/` | `UseCaseTest`, `InterpreterTest`, `SensingTest`, `PluginMarketTest` |
 | **Device failure handling** | Adaptive heartbeat failure detector. Tail re-execution (an idle phone copies a slow or silent phone's task; the first result wins). Dead phones' tasks migrate. **Coordinator failover**: a line of succession, takeover in turn, finished results handed over, so nothing is computed twice | `Coordinator.kt`, `MeshNode.kt`, `Succession.kt` | `MeshJobTest`, `FailoverTest`, `ScalabilityTest` |
 | **Result aggregation** | Results are idempotent by task id (retries and copies can't double-count) and assembled in order: fractal image, photo album with triage, translated speech, room snapshot, relay board | `Coordinator.kt`, `job/*` | `UseCaseTest` (tiled fractal == single render) |
 | **Security controls** | Per-link **AES-256-GCM** from the pairing code, with replay protection. The coordinator **approves each phone** (a 4-digit code shown on both screens; switchable mid-session) and can **close the mesh for everyone** (no takeover). Signed, sandboxed plugins. **Trust controls** on every phone. Faces blurred **before** a photo leaves the phone. Data minimisation | `security/`, `plugin/`, `Trust.kt`, `FaceBlur.kt` | `SecurityTest`, `TrustTest`, `PluginMarketTest`, `MeshControlTest` |
@@ -45,7 +45,7 @@ field surveys, treks, classrooms and events.
 | # | Feature | What you see |
 |---|---|---|
 | 1 | **Pipeline jobs** | Items flow through stages that need different abilities. Stages overlap across phones and can be pinned to one phone (with a fallback if it dies) |
-| 2 | **Live interpreter** (Demo A) | Mic → speech-to-text → translate → speak, Hindi ⇄ English, each stage on a different phone, fully offline (Vosk + ML Kit Translation + Android TTS) |
+| 2 | ~~Live interpreter~~ | Mic → speech-to-text → translate → speak across phones. **Hidden from Home on 6 Dec**: it was not reliable on phones (D-030). The code and tests stay |
 | 3 | **Kill the coordinator** (Demo B) | Take the coordinating phone away mid-job: the next phone in line takes over and the job finishes. Any phone can start a job |
 | 4 | **Disaster photo triage** (Demo C) | Photos analysed across phones with on-device ML Kit (labels + text), sorted urgent / high by explainable rules. Faces are pixelated **on the owner's phone** before sending. A report goes out through the share sheet |
 | 5 | **Plugin marketplace** (Demo D) | Signed WebAssembly plugins shared phone to phone, installed only with consent, run sandboxed (no network, no files, memory cap, time limit) and advertised as a new capability. Flagship plugin: **Document scanner**: photos of pages become clean black-and-white scans. One page is cut into strips across the phones that installed it; several pages are shared out page by page. A *this phone only* switch gives the baseline to compare against |
@@ -59,11 +59,31 @@ field surveys, treks, classrooms and events.
 | 13 | **Offline group chat and files** | Messages, photos, videos and PDFs to the whole group, no internet. Each message shows its route ("2 hops · via Sim-Fast") |
 | 14 | **Saved groups** | The phone remembers its group: rejoin in one tap, or let spare phones on chargers **open straight into it**, a standing cluster from old phones |
 | 15 | **Synced speakers** | Every phone plays the same track at the same moment on a group clock learnt over the mesh, and corrects itself every second. Each phone shows how far it is from the plan. Built-in metronome or any audio file |
+| 16 | **Transcribe** | A long recording (record one, or pick an audio file) becomes searchable text with timestamps, offline. Cut at quiet moments about every 30 s; each phone with the speech model transcribes some pieces. English or Hindi. Copy, share or send the text to the group |
+| 17 | **Video shrink** | A phone video re-encoded much smaller to send over a weak network. Cut at keyframes, each phone re-encodes some segments with its hardware encoder, this phone joins them with the original sound. Play, save or share the result |
+| 18 | **Photo shrink** | A batch of photos resized and recompressed across phones, one photo per task. Location and other metadata are removed; faces can be blurred. Save to the gallery or send to the group |
+| 19 | **Push-to-talk voice messages** | Hold the mic in the group chat, let go to send. Small enough to hop |
+
+Every feature screen has the same **mesh bar** pinned under its title: the phones in the group and, for that feature's
+latest job, the live split by phone and the time. Tap it for the task chart.
 
 Plus a **simulator mode** ("Try the simulator") that runs the same engine with three simulated phones on one device,
 and a fourth, Sim-Far, that is out of the coordinator's range and reachable only in hops,
 so the app can be explored without several phones. Every simulator screen carries a **SIMULATED** banner, and simulated
 phones never send real SMS.
+
+### Screenshots
+
+All taken on the Android emulator in simulator mode (virtual phones, `env=sim`), 5 Dec 2026.
+
+| | | |
+|---|---|---|
+| ![Home](docs/img/screens/home_tiles.png) | ![Group reach](docs/img/screens/mesh_reach.png) | ![Group chat](docs/img/screens/chat.png) |
+| **Home:** one tile per use case | **Extended range:** Sim-Far is out of range, 2 hops via Sim-Fast | **Group chat:** each message shows its route |
+| ![Searchable PDF](docs/img/screens/docscan_pdf.png) | ![Search in the PDF](docs/img/screens/pdf_search.png) | ![Synced speakers](docs/img/screens/speakers.png) |
+| **Scanner:** pages read across phones, one searchable PDF | **The PDF:** searching finds words in the handwriting | **Synced speakers:** player error against the plan |
+| ![Saved group](docs/img/screens/saved_group.png) | | |
+| **Saved group:** rejoin in one tap, or open straight into it | | |
 
 ## 3. Architecture
 
@@ -79,10 +99,13 @@ flowchart LR
         WO["Worker<br/>handshake · heartbeats · execute"]
         SEC["SecureLink<br/>AES-GCM · replay window"]
         PL["Plugins<br/>signature · sandbox rules"]
+        HOP["Multi-hop<br/>HopRouter · HopLinks<br/>flooding · dedupe · hop limit"]
+        CLK["SpeakerClock<br/>group clock · play plan"]
         TR["Transport interface"]
       end
       EX["Executors<br/>fractal · ML Kit · Vosk · TTS<br/>sensors · CameraX · HTTPS gateway<br/>WebView WebAssembly"]
       RR["RelayRadio<br/>SMS · service state · location"]
+      GC["GroupChat · SpeakerPlayer<br/>files · MediaPlayer"]
       NT["NearbyTransport<br/>(Nearby Connections)"]
     end
   end
@@ -98,7 +121,11 @@ flowchart LR
   ME --> EX
   ME --> RR
   WO --> PL
-  NT -. "Bluetooth / Wi-Fi, encrypted frames" .- Other["Other phones"]
+  NODE --> HOP
+  HOP --> CLK
+  HOP --> SEC
+  ME --> GC
+  NT -. "Bluetooth / Wi-Fi, encrypted frames<br/>star + hop links" .- Other["Other phones"]
   TR -. "tests + simulator" .-> FN["FakeNetwork<br/>(virtual time)"]
 ```
 
@@ -107,6 +134,9 @@ flowchart LR
 - **mesh-core** holds all the mesh logic in pure Kotlin with no Android imports. It is tested on the JVM against a
   deterministic `FakeNetwork` in virtual time, so a 10-second failover test runs in milliseconds. The same code runs over
   Nearby on phones, over `FakeNetwork` in tests, and in the in-app simulator.
+- **Multi-hop** (extended range): group packets (chat, files, Relay SOS, presence, the speaker clock) are flooded phone
+  to phone with a unique id, a hop limit and the path so far, over the coordinator links and over extra hop links
+  between phones, each keyed from the pairing code. Work stays on the coordinator's links.
 - **MeshNode** lets every phone switch roles: a worker that finds the coordinator gone and is next in line becomes the
   coordinator on the same radio link.
 
@@ -232,10 +262,12 @@ far phone is unreachable.
 
 **Synced speakers** (`env=fake`, `SpeakerTest`): with phone clocks up to 412 s apart and 40 ± 10 ms links, every phone,
 including one 2 hops away, estimated the coordinator's clock within its stated error bound (and within 25 ms).
+On the emulator (`env=sim`, the coordinator's own player against the plan) the metronome started 233 ms behind
+(the player's start-up delay), was within 40 ms after about 5 s by nudging its speed, and then stayed within ±20 ms with no seeks.
 
 **Searchable PDF** (`env=fake`, `OcrTest`): pages are read in parallel only by phones with the text model and come back in order.
 
-**Tests:** 152 engine tests (JVM) and 73 Dart tests, all passing.
+**Tests:** 159 engine tests (JVM) and 76 Dart tests, all passing.
 
 ## 5. Build and run
 

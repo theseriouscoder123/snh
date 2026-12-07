@@ -1,6 +1,6 @@
-# 05 — Submission checklist (due 6 Dec 2026, 11:59 pm IST)
+# 05 — Submission checklist (due 8 Dec 2026, 11:59 pm IST)
 
-Deadline **6 Dec 2026, 11:59 pm IST**. Plan to submit on the evening of 6 Dec, leaving a few hours of buffer. Late or broken links are the participant's problem under the rules.
+Deadline **8 Dec 2026, 11:59 pm IST** (extended from 6 Dec; announced 6 Dec). Plan to submit on the evening of 8 Dec, leaving a few hours of buffer. Late or broken links are the participant's problem under the rules.
 
 ## Required content (rules §9)
 - [ ] Participant name + Registration ID

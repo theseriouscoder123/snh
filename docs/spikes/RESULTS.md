@@ -442,7 +442,7 @@ All numbers here are from FakeNetwork in virtual time. Nothing in this section w
 model gets no page; with 1.5 s per page (simulated), the mesh finished faster than one phone doing all six (6 × 1.5 s).
 Real runs log `BENCH ocr_ms where=mesh|this_phone` and `BENCH scan_pdf_ms`.
 
-**Multi-hop** (`HopTest`, 8 tests; links 40 ± 10 ms):
+**Multi-hop** (`HopTest`, 9 tests; links 40 ± 10 ms):
 - A, B, C, D in a line: D received A's message once, 3 hops, via C. A square with a diagonal delivered once to every phone
   and the extra copies were dropped. A hop limit of 2 stopped the packet before the third phone. A packet for C stopped at C.
 - K (coordinator), B (in range), F (out of K's range): F linked to B and appeared at K as 2 hops via B, role "relay".
@@ -457,4 +457,60 @@ best round trip) and within 25 ms. Real runs log `BENCH clock_offset_ms`, `BENCH
 
 **Saved groups:** Dart unit tests only (`saved_group_test.dart`); no timing involved.
 
-**Totals:** 152 engine tests, 73 Dart tests, all passing.
+- A coordinator whose name sorts first still admits every phone in range (regression test for the bug below).
+
+**Emulator run-through, 5 Dec (`env=sim`, release build on the DeviceMesh_API_36.1 emulator, simulator mode).**
+Two bugs found and fixed:
+- With extended range, the simulated phones never joined: the coordinator (named "Emulator", which sorts before
+  "Sim-…") opened hop links to them, which took over their coordinator links. Fixed: the coordinator opens no hop links.
+  After the fix all three in-range phones joined and Sim-Far showed as 2 hops via Sim-Fast.
+- Synced speakers: correcting by seek never settled (+600 ms, 24 seeks in 24 s). After switching to speed nudging,
+  the coordinator's own player went from −233 ms at start to within 40 ms after ~5 s, then stayed within ±20 ms
+  with 0 seeks (`BENCH speaker_error_ms`, one run).
+
+Also seen working: chat to Sim-Far and its reply (2 hops); searchable PDF of 3 register pages, 165 words, text read
+on 3 phones in 6,053 ms, PDF written in 446 ms (one run, simulated phones share one CPU), and the PDF viewer's search
+found "H70" on the scanned handwriting; saved group card and automatic rejoin on launch.
+
+**Totals:** 154 engine tests, 73 Dart tests, all passing.
+
+## 5–6 Dec 2026 phone session — `env=real` (Pixel 8 on wireless adb)
+
+Pixel 8 coordinator, Galaxy M04 and Galaxy A31 workers, side by side; Extended range off (script: `docs/PHONE_TEST_5DEC.md`).
+
+**What the participant saw and heard (pass / fail, no numbers):** metronome and a song played in step on all three
+phones by ear; the document scanner worked, including photos from the camera; group chat text and file sharing
+worked; *Rejoin* and *Open straight into this group* both worked.
+
+**Measured (M04 log only, `logs/5dec_test/R9ZW800F19Z.log`, not committed):**
+- 6 plays started 1–2 ms after the planned moment (`speaker_start_late_ms`).
+- 244 `speaker_error_ms` samples over ~16 min, clock error bound 21–36 ms, **0 seeks**.
+- At the start of a play and at each loop point, the M04's player read 228–534 ms behind. Speed nudging brought it
+  within 40 ms in 7–10 s (2 s once). After settling, 133 of 171 samples were within ±15 ms (steady value about −10 ms,
+  inside the 10 ms dead band, so it is left alone).
+- The drop at the loop point is the M04's MediaPlayer restarting the track. Not fixed. Songs no longer repeat by default
+  (the metronome still does).
+
+**Not captured:** the Pixel's log buffer rolled over before it was pulled, so this session's OCR / PDF timings are lost;
+the A31 was offline in adb. No PDF numbers are claimed from this session.
+
+
+## 6 Dec 2026 — Transcribe, Video shrink, Photo shrink (emulator simulator: `env=sim`)
+One emulator (DeviceMesh_API_36.1, x86_64) running the simulator: the coordinator plus Sim-Fast / Sim-Mid / Sim-Slow,
+which run the **same executors** slowed down, on the emulator's CPU. These show the jobs work end to end; the times are
+**not** speed measurements (the virtual phones share one CPU and the radio is simulated).
+mesh-core: `MediaJobsTest` (5 tests, `env=fake`) covers the photo size maths, cutting audio at quiet moments,
+downsampling, the video segment plan, and transcription shared out only to phones with the model. 159 engine tests pass.
+
+| Job | Input | Result | Who did it | Time (`env=sim`) |
+|---|---|---|---|---|
+| Transcribe (English) | 98.9 s TTS speech (WAV) | 4 pieces, 258 words, in order with timestamps, 0 failed | Emulator 2, Sim-Fast 1, Sim-Mid 1 | 34.1 s (decode 477 ms) |
+| Video shrink | 1280×720, 20 s, 30 fps test clip (6.1 MB, mp4v) | 8 segments, frames in = frames out in every one; the joined MP4 decodes, 600 frames at 30 fps | Emulator 3, Sim-Fast 2, Sim-Mid 3 (one tail copy seen) | 13.2 s (split 227 ms, join 231 ms) |
+| Photo shrink (Medium) | 6 photos, 4000×3000, 26.6 MB | 672 KB in all (98 % smaller), 0 failed | Emulator 6 | 5.5 s |
+
+Notes:
+- Photo shrink stayed on the coordinator: with about 4.6 MB to send per photo, the scheduler's earliest-finish estimate
+  preferred doing it locally over the simulated radio. That is the expected behaviour for data-heavy work.
+- The synthetic video clip was already low-bitrate, so the first run came out *larger* (6.1 → 7.0 MB). Fixed: the
+  target bitrate is now capped at 60 % of the source's, and the screen says "% larger" if that ever happens.
+- Real-phone numbers for these jobs: still to be measured (`docs/PHONE_TEST_6DEC.md`).

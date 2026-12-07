@@ -12,8 +12,8 @@ Source: https://snh.hiringspectov.com (main page, /rules/, /terms/, /refund/, FA
 | Date | Event |
 |---|---|
 | 1 Dec 2026 | Kick-off. Build phase starts |
-| 1–6 Dec | Build |
-| **6 Dec** | **Submission deadline** (exact time not published, so confirm it) |
+| 1–8 Dec | Build (extended from 6 Dec) |
+| **8 Dec** | **Submission deadline**, 11:59 pm IST (extended from 6 Dec, participant, 6 Dec) |
 | 7–13 Dec | Evaluation (may include technical review, demo, presentation, finalist round) |
 | 14 Dec | Winners announced |
 
@@ -42,7 +42,7 @@ Every expected-output list in the problem statements ends with something **measu
   or disclosure, misrepresenting third-party work, **fabricated results or demonstrations**, and manipulating evaluation.
   SpectoV may run code and documentation checks.
 - An idea without a working implementation gets limited consideration.
-- No modifications after 6 Dec unless announced.
+- No modifications after the deadline (now 8 Dec, 11:59 pm IST) unless announced.
 - The participant keeps IP. SpectoV may use public project info (screenshots, demos) for promotion. Don't include confidential data.
 - Participants are responsible for working links, accessible repos and demos, and their own backups.
 
@@ -52,7 +52,7 @@ technical architecture or workflow · GitHub repo · live demo (where applicable
 AI/model/dataset details.
 
 ## Open questions (asked or to ask support@spectov.in / +91 70428 60263)
-- [x] Submission platform: SpectoV's own submission platform; deadline 6 Dec 2026, 11:59 pm IST (participant, 4 Dec)
+- [x] Submission platform: SpectoV's own submission platform; deadline 6 Dec 2026, 11:59 pm IST (participant, 4 Dec); extended to 8 Dec 2026, 11:59 pm IST (participant, 6 Dec)
 - [ ] Are the top 3 overall or per track? Why don't the prize totals add up (₹5.5L stated vs ~₹6.5L itemised)?
 - [ ] Is there a finalist or live demo round? Format and date?
 - [x] No hosted APK needed: the GitHub repo (plus the video) is what is submitted (participant, 4 Dec)
