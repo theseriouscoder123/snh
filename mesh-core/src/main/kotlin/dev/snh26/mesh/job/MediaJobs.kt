@@ -181,6 +181,9 @@ object VideoShrink {
     const val KIND = "vshrink"
     const val OUT_MIME = "video/avc"
 
+    /** Largest video accepted: the coordinator holds it in memory while cutting it (about 45 s of phone Full HD). */
+    const val MAX_MB = 100
+
     @Serializable
     data class Sample(val ptsUs: Long, val flags: Int, val size: Int)
 

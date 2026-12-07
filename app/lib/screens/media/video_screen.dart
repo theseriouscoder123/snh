@@ -93,8 +93,8 @@ class _VideoScreenState extends State<VideoScreen> {
           simulated: widget.simulated,
           bottomBar: Row(children: [
             Expanded(
-              child: _path != null && !job.hasRun
-                  ? FilledButton.icon(onPressed: idle ? _start : null, icon: const Icon(Icons.movie_filter_rounded), label: const Text('Shrink video'))
+              child: _path != null && (!job.hasRun || job.error != null)
+                  ? FilledButton.icon(onPressed: idle && (_thisPhoneOnly || !coordinator || encoders.isNotEmpty) ? _start : null, icon: const Icon(Icons.movie_filter_rounded), label: const Text('Shrink video'))
                   : FilledButton.icon(
                       onPressed: idle ? () => _pick(ImageSource.gallery) : null,
                       icon: const Icon(Icons.video_library_outlined),
@@ -120,7 +120,11 @@ class _VideoScreenState extends State<VideoScreen> {
                   Text(mb(inSize), style: text.bodySmall),
                 ]),
               ),
-            if (!job.hasRun) ...[
+            if (!job.hasRun || job.error != null) ...[
+              if (job.error != null) ...[
+                const SizedBox(height: 14),
+                Notice(tone: Tone.error, title: 'The video stopped', body: job.error),
+              ],
               const SizedBox(height: 14),
               AppCard(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -143,7 +147,7 @@ class _VideoScreenState extends State<VideoScreen> {
                         : null,
                   ),
                   const SizedBox(height: 8),
-                  Text('Videos up to 1080p and 5 minutes. The sound is kept as it is.', style: text.bodySmall),
+                  Text('Videos up to 1080p and 100 MB. The sound is kept as it is.', style: text.bodySmall),
                 ]),
               ),
             ] else ...[
@@ -157,7 +161,6 @@ class _VideoScreenState extends State<VideoScreen> {
                 const SizedBox(height: 8),
                 LinearProgressIndicator(value: job.total == 0 ? null : job.received / job.total),
               ],
-              if (job.error != null) Notice(tone: Tone.error, title: 'The video stopped', body: job.error),
               if (d != null && out != null)
                 AppCard(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

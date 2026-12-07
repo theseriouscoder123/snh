@@ -129,9 +129,9 @@ class _TranscribeScreenState extends State<TranscribeScreen> {
                       icon: const Icon(Icons.stop_rounded),
                       label: Text('Stop ${_clock(_watch.elapsedMilliseconds)}'),
                     )
-                  : _file != null && !job.hasRun
+                  : _file != null && (!job.hasRun || job.error != null)
                       ? FilledButton.icon(
-                          onPressed: idle ? _start : null,
+                          onPressed: idle && (_thisPhoneOnly || !coordinator || withModel.isNotEmpty) ? _start : null,
                           icon: const Icon(Icons.subtitles_rounded),
                           label: const Text('Transcribe'),
                         )
@@ -164,7 +164,11 @@ class _TranscribeScreenState extends State<TranscribeScreen> {
               )
             else
               const _Intro(),
-            if (!job.hasRun) ...[
+            if (!job.hasRun || job.error != null) ...[
+              if (job.error != null) ...[
+                const SizedBox(height: 14),
+                Notice(tone: Tone.error, title: 'Transcription stopped', body: job.error),
+              ],
               const SizedBox(height: 14),
               AppCard(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -189,7 +193,7 @@ class _TranscribeScreenState extends State<TranscribeScreen> {
                 ]),
               ),
             ],
-            if (job.hasRun) ...[
+            if (job.hasRun && job.error == null) ...[
               const SizedBox(height: 14),
               if (job.running) ...[
                 Semantics(
@@ -214,7 +218,6 @@ class _TranscribeScreenState extends State<TranscribeScreen> {
                     ]),
                   ),
               ],
-              if (job.error != null) Notice(tone: Tone.error, title: 'Transcription stopped', body: job.error),
               if (d != null) ...[
                 AppCard(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

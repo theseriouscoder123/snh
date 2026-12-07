@@ -153,6 +153,9 @@ object MediaWork {
 
     /** Coordinator: the video's frames (still compressed), cut at keyframes into about [segments] tasks. */
     fun splitVideo(path: String, segments: Int, quality: Double): Source {
+        // The whole video is held in memory while it is cut (about three copies at the peak), so cap the size.
+        val mb = File(path).length() / (1024 * 1024)
+        require(mb <= VideoShrink.MAX_MB) { "videos up to ${VideoShrink.MAX_MB} MB (this one is $mb MB)" }
         val ex = MediaExtractor().apply { setDataSource(path) }
         try {
             val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
