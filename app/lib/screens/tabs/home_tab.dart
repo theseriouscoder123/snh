@@ -203,6 +203,17 @@ class HomeTab extends StatelessWidget {
         ),
         ..._mediaTiles(enabled: active && state.busy == null, busyText: !active ? 'Join the mesh first' : 'Busy: ${state.busy}'),
         _relayTile(enabled: active || throughOthers != null),
+        // Workers can use shared internet too: the request goes to the coordinator, which hands it to a phone online.
+        UseCaseTile(
+          icon: Icons.public_rounded,
+          title: 'Shared internet',
+          art: Art.internet,
+          subtitle: 'Go online through a phone that has it.',
+          status: !active ? 'Join the mesh first' : (state.busy == null ? 'Ready' : 'Busy: ${state.busy}'),
+          tone: active && state.busy == null ? Tone.success : Tone.neutral,
+          enabled: active && state.busy == null,
+          open: () => GatewayScreen(engine: engine, simulated: state.simulated),
+        ),
         _chatTile(),
         _speakersTile(),
         if (_hasScanner)

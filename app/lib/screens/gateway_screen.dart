@@ -114,7 +114,13 @@ class _GatewayScreenState extends State<GatewayScreen> {
           children: [
             const FeatureHeader(Art.internet, 'Phones without a connection go online through one that has it.'),
             const SizedBox(height: 8),
-            online.isEmpty
+            state.role != MeshRole.coordinator
+                ? const Notice(
+                    tone: Tone.info,
+                    icon: Icons.public_rounded,
+                    title: 'Requests go through the mesh',
+                    body: 'The coordinator hands each request to a phone that has internet.')
+                : online.isEmpty
                 ? const Notice(
                     tone: Tone.warning,
                     icon: Icons.wifi_off_rounded,

@@ -5,7 +5,7 @@
 work survives when a phone (even the one in charge) goes down.</p>
 
 **SNH'26 · App Development track · Problem statement SNH-AD-04 (DeviceMesh)**
-Participant: _(name)_ · Registration ID: _(ID)_ · Demo video: _(link)_
+Participant: **Archit Dandavate** · Every feature in detail: [`docs/FEATURES.md`](docs/FEATURES.md)
 
 PhoneNix lets a few Android phones in the same room form a temporary, encrypted mesh with no internet and no server.
 Each phone says what it can do (CPU speed, camera, microphone, ML models, internet, mobile signal), the work is split
@@ -45,49 +45,43 @@ field surveys, treks, classrooms and events. Old phones in a drawer become helpe
 
 ## 3. Features
 
-Every feature is a small app of its own on the Home tab, with its result and its mesh stats on one screen.
+Every feature is a small app of its own on the Home tab, with its result and its mesh stats on one screen. Each one is
+explained in detail (what it does and how it is built) in **[`docs/FEATURES.md`](docs/FEATURES.md)**.
 
-### Work shared across the phones
+**Work shared across the phones**
+- **Mesh fractal:** one image split into tiles and rendered by every phone, each tile outlined in its phone's colour.
+- **Transcribe:** long recordings become searchable, timestamped text, fully offline (English or Hindi, Vosk).
+- **Video shrink:** a video cut at keyframes and re-encoded on every phone's hardware encoder, then joined with its sound.
+- **Photo shrink:** a batch of photos resized across phones, with all metadata removed and optional face blur.
+- **Disaster photo triage:** on-device ML Kit labels and text, sorted urgent / high by readable rules; faces blurred
+  before a photo leaves its phone.
+- **Document scanner + searchable PDF:** a plugin cleans pages across phones, ML Kit reads them, and the result is one
+  searchable PDF.
+- **Pipeline jobs:** items flow through stages that need different abilities, each on a phone that can run it.
+- **Plugin marketplace:** signed, sandboxed WebAssembly plugins shared phone to phone, installed only with consent.
 
-| Feature | What it does |
-|---|---|
-| **Mesh fractal** | One image split into tiles and rendered by every phone at once. Each tile is outlined in the colour of the phone that drew it; faster phones get more tiles. Save the image to the gallery |
-| **Transcribe** | A long recording (record one, or pick an audio or video file) becomes searchable text with timestamps, fully offline. Cut at quiet moments about every 30 s; each phone with the speech model transcribes some pieces, shown in its colour as they arrive. English or Hindi. Copy, share or send the text to the group |
-| **Video shrink** | A phone video (up to 1080p and 100 MB) re-encoded much smaller to send over a weak network. Cut at keyframes, each phone re-encodes some segments with its hardware encoder, and this phone joins them with the original sound. Three quality presets. Play, save or share the result |
-| **Photo shrink** | A batch of photos resized and recompressed across phones, one photo per task. Location and all other metadata are removed; faces can be blurred. Save to the gallery or send to the group |
-| **Disaster photo triage** | Photos analysed across phones with on-device ML Kit (labels + text) and sorted urgent / high by rules you can read. Faces are pixelated **on the owner's phone** before sending. A report goes out through the share sheet |
-| **Document scanner + searchable PDF** | A plugin that turns photos of pages into clean black-and-white scans: one page is cut into strips across phones, several pages go out page by page. Then each phone reads the text of one page with on-device ML Kit, and the pages become one PDF you can search, select and copy (an invisible text layer over each scan), plus a .txt |
-| **Pipeline jobs** | Items flow through stages that need different abilities. Stages overlap across phones and can be pinned to one phone, with a fallback if it dies |
+**Staying connected**
+- **Relay:** SOS and check-ins go out as real SMS from whichever phone has signal, with handover if it loses signal.
+- **Shared internet:** any phone (coordinator or worker) goes online through a phone that has a connection.
+- **Offline group chat and files:** messages, photos, videos and PDFs with no internet.
+- **Push-to-talk:** hold the mic, speak, let go; the voice note reaches the whole group.
+- **Synced speakers:** every phone plays the same track in step, on a group clock learnt over the mesh.
+- **Sensing mesh:** a room snapshot (noise, light, motion, battery), a remote camera and synchronised capture.
 
-### Staying connected
+**The mesh itself**
+- **Join by QR code** or pairing code, with a 4-digit code on both screens before the coordinator approves.
+- **Saved groups:** rejoin in one tap, or let spare phones open straight into the group.
+- **Failure handling:** a phone that leaves mid-job has its work moved to the others; the job still finishes.
+- **Kill the coordinator:** the next phone in line takes over and the others rejoin it.
+- **Mesh bar, task chart and "Why this phone?":** live split by phone on every screen, and the scheduler explains itself.
+- **"This phone only" baseline:** every job can run on one phone with the same code, for an honest comparison.
+- **Trust controls:** battery floor, charging only, CPU cap, thermal back-off, mic/camera indicator, activity log, ban.
+- **Mesh and Activity tabs:** the live graph of phones and a log of every event.
+- **Extended range:** reach the group through the phones in between; implemented and tested in simulation (`env=fake`).
+- **Simulator mode:** the same engine with virtual phones on one device, clearly labelled **SIMULATED**.
 
-| Feature | What it does |
-|---|---|
-| **Relay: one bar of signal** | A check-in or SOS from any phone goes out as a **real SMS** from whichever phone has mobile signal. If that phone loses signal, another one takes over. Each phone shows whether it can text; a test text checks the setup. The group's last positions are shared. Numbers and message text are never logged |
-| **Shared internet** | One phone's connection serves the whole mesh: typed requests (e.g. weather) go out through the phone that has internet |
-| **Offline group chat and files** | Messages, photos, videos and PDFs to the whole group, with no internet. A transcript or a shrunk video can be sent straight into the chat. A banner shows new messages on any screen |
-| **Push-to-talk voice messages** | Hold the mic in the chat, speak, let go to send. Recording starts the moment the mic is pressed; small speech-quality files |
-| **Synced speakers** | Every phone plays the same track at the same moment on a group clock learnt over the mesh, and nudges its speed every second to stay in step. Each phone shows how far it is from the plan. Built-in metronome or any audio file |
-
-### The mesh itself
-
-| Feature | What it does |
-|---|---|
-| **Join by QR code** | Scan the coordinator's code to join, or type the pairing code. Both phones show the same 4-digit code before the coordinator approves |
-| **Saved groups** | The phone remembers its group: rejoin in one tap, or let spare phones on chargers **open straight into it**, a standing cluster from old phones |
-| **Kill the coordinator** | Take the coordinating phone away: the next phone in line takes over, the others rejoin it, and finished results are handed on |
-| **Mesh bar on every screen** | Pinned under each feature's title: the phones in the group and, for that feature's latest job, the live split by phone and the time. Tap it for the task chart |
-| **Live task chart + "Why this phone?"** | Every task on a timeline per phone; tap one to see each phone's estimated finish time when the scheduler chose |
-| **"This phone only" baseline** | Every job can run on this phone alone with the same code, so the mesh is always compared honestly. The screen keeps both times |
-| **Plugin marketplace** | Signed WebAssembly plugins shared phone to phone, installed only with consent, run sandboxed (no network, no files, memory cap, time limit) and advertised as a new capability |
-| **Sensing mesh** | A room snapshot (noise, light, motion, battery from every phone), a remote camera and a synchronised multi-phone capture. Only levels are kept, never audio |
-| **Trust controls** | Battery floor, charging-only, CPU cap, thermal back-off, a "mesh is using your mic/camera" bar, a log of what ran on this phone, remove/ban a phone |
-| **Mesh and Activity tabs** | The live graph of phones (role, status, tasks done) and a log of every event, exportable |
-| **Extended range** | Phones out of the coordinator's radio range reach the group through the phones in between. Implemented and tested in simulation (`env=fake`) |
-| **Simulator mode** | "Try the simulator" runs the same engine with virtual phones on one device, so the app can be explored without several phones. Every simulator screen carries a **SIMULATED** banner, and simulated phones never send real SMS |
-
-Also: a three-step onboarding (permissions only when a feature needs them, Bluetooth and Wi-Fi, a phone name), a
-foreground service that keeps the mesh alive with the screen off, dark and light themes, and a diagnostics screen.
+Also: a three-step onboarding, a foreground service that keeps the mesh alive with the screen off, dark and light
+themes, and a diagnostics screen.
 
 ### Screenshots
 
@@ -235,8 +229,11 @@ was weak (−92 dBm) on 1 Dec. Medians of 3 runs unless noted.
   to compute but 100+ ms to cross the radio, so the mesh was slower; photos (~300 ms of ML each) and heavy tiles win.
   The simulated sweep below predicts the same.
 
-**Not yet measured on real phones:** Transcribe, Video shrink, Photo shrink and push-to-talk (built 6–8 Dec; tested in
-the simulator), photo triage with a real face, sensing and synced capture, Relay with real SMS.
+**Shown working on real phones in the demo video (8 Dec; Pixel 8, Galaxy A31 and Galaxy M35, all on USB):** joining,
+the fractal, video shrink, photo triage with face blur, shared internet through a worker, synced speakers, plugins, group
+chat, trust controls, a worker leaving mid-job and a coordinator takeover. Their timings were not collected as
+benchmarks, so no numbers are claimed for them here. **Not yet tested on real phones:** Transcribe, sensing and synced
+capture, Relay with a real SMS.
 
 ### Simulated (`env=fake` / `env=sim`)
 
@@ -365,5 +362,5 @@ mesh-core/   pure Kotlin mesh engine + JVM tests (transport, protocol, security,
 app/         Flutter app; native engine glue in app/android/app/src/main/kotlin/dev/snh26/devicemesh
 plugins/     WebAssembly plugin sources (.wat)
 tools/       install and log helpers, benchmark summary, scalability chart, icon renderer, deck generator
-docs/        disclosure, submission deck, logo, screenshots
+docs/        features in detail, disclosure, submission deck, logo, screenshots
 ```

@@ -16,6 +16,7 @@ import android.os.CancellationSignal
 import android.telephony.PhoneStateListener
 import android.telephony.ServiceState
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
@@ -30,7 +31,13 @@ import kotlin.coroutines.resume
  * The decisions (who sends what, retries, handover) are in mesh-core (Outbox); this only talks to the phone's radios.
  */
 class RelayRadio(private val ctx: Context, private val log: (String) -> Unit) {
-    private val telephony = ctx.getSystemService(TelephonyManager::class.java)
+    private val telephony = ctx.getSystemService(TelephonyManager::class.java)?.let { tm ->
+        // Why: on a dual-SIM phone the plain TelephonyManager may watch an empty slot, so signal looked absent even
+        // with bars on the other SIM. Watch the SIM that texts go out on (the default SMS SIM, else the default SIM).
+        val sms = SmsManager.getDefaultSmsSubscriptionId()
+        val sub = if (sms != SubscriptionManager.INVALID_SUBSCRIPTION_ID) sms else SubscriptionManager.getDefaultSubscriptionId()
+        if (sub != SubscriptionManager.INVALID_SUBSCRIPTION_ID) tm.createForSubscriptionId(sub) else tm
+    }
 
     /** Mobile network registered (voice/SMS). Updated by the system; airplane mode or a disabled SIM make it false. */
     @Volatile var inService = false
