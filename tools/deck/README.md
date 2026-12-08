@@ -9,4 +9,4 @@ Builds `docs/deck/PhoneNix_SNH-AD-04.pptx` (16 slides, explainer-video style, na
 5. `powershell -File final.ps1 -Deck <abs path to pptx> -OutDir ../../docs/deck` → fonts-embedded .pptx and a PDF.
 
 Needs PowerPoint (steps 4–5) and the Manrope + Roboto Mono fonts installed. `img/` holds app screenshots
-(emulator, env=sim) and the logo. Numbers on the slides come from `docs/spikes/RESULTS.md`; update them there first.
+(emulator, env=sim) and the logo. Numbers on the slides come from the measured results in the main README.

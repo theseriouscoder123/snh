@@ -44,7 +44,7 @@ class NearbyTransport(
     private val log: (String) -> Unit,
     baseStrategy: Strategy = Strategy.P2P_STAR,
     /**
-     * A/B test (RESULTS.md, Phase 6 run 3b): ask Nearby not to upgrade links in ways that disturb the phone's Wi-Fi
+     * A/B test on the phones (Phase 6 run 3b): ask Nearby not to upgrade links in ways that disturb the phone's Wi-Fi
      * (ConnectionType.NON_DISRUPTIVE). Hypothesis: it avoids the shared Wi-Fi Direct group whose re-hosting dropped
      * another phone's link. Expected cost: slower transfers. Off = Nearby's default (BALANCED).
      */

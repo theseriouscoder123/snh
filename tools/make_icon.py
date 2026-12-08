@@ -1,7 +1,7 @@
 """Renders the PhoneNix mark: every Android launcher icon size, docs/logo.png, and the geometry file the app paints from.
 
 The mark: a phoenix rising, drawn as a mesh (nodes = phones, lines = links), with a crest, a beak and a flame tail.
-Redrawn by hand as coordinates from an AI-generated concept sketch (see docs/AI_DISCLOSURE.md); this file is the only
+Redrawn by hand as coordinates from an AI-generated concept sketch (see docs/DISCLOSURE.md); this file is the only
 source of the shape. It writes app/lib/ui/logo_geometry.dart, so the in-app logo is the same drawing as the icon.
 
 Run from the repo root:   python tools/make_icon.py            (writes icons + Dart geometry)

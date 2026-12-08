@@ -1,13 +1,10 @@
-# Third-party technology & AI disclosure
+# Disclosure
 
-Required by the SNH'26 rules (§7): disclose significant third-party technologies, APIs, models, datasets and services.
-Add a row **the moment** something is introduced.
+Third-party technologies, APIs, models, datasets and tools used in PhoneNix.
 
-## AI-assisted development
-| Tool | How it was used |
-|---|---|
-| Claude Code (Anthropic) | Code generation, test writing, debugging help, documentation drafts. All code reviewed and understood by the participant. |
-| AI image generation (Google Gemini / OpenAI ChatGPT) | Concept sketches for the PhoneNix logo (4 Dec). Used as a reference only: the shipped logo is redrawn as coordinates in `tools/make_icon.py` and rendered by code; no generated image is in the repo or the app. |
+## AI tools
+- Claude Code (Anthropic)
+- AI image generation (Google Gemini, OpenAI ChatGPT)
 
 ## Libraries, SDKs, APIs, models, datasets
 | Name | Version | Purpose | License | Module |
@@ -53,6 +50,8 @@ Add a row **the moment** something is introduced.
 | Android PdfDocument (platform API) | Android 8+ | Document scanner step two: writes the searchable PDF (scanned page + invisible text layer) | Platform API | app |
 | Android MediaPlayer + Storage Access Framework picker (platform APIs) | Android 8+ | Synced speakers: plays the shared track and lets the coordinator choose an audio file (no storage permission) | Platform API | app |
 | Android SensorManager / AudioRecord (platform APIs) | Android 8+ | Feature #6: light, accelerometer and microphone level for the room snapshot (only the level is kept) | Platform API | app |
+| Stock test photos via Lorem Picsum (picsum.photos, images from Unsplash) | 18 photos (picsum ids 10, 15, 29, 64, 91, 129, 177, 193, 237, 250, 274, 287, 338, 342, 365, 399, 433, 494) | Demo and test media for photo triage / photo shrink; not in the repo or the app | Unsplash License | demo |
+| Golden Gate Bridge and bird test clips (participant-supplied) | 25 s and 20 s, 1080p H.264 | Demo and test media for video shrink; not in the repo or the app | Participant's own source | demo |
 | pptxgenjs | 4.0.1 | Generates the submission deck (`tools/deck/build.js`); not part of the app | MIT | tools |
 | Microsoft PowerPoint (desktop, via COM) | Microsoft 365 | Renders the deck to PNG for layout checks, embeds fonts and exports the PDF (`tools/deck/*.ps1`) | Proprietary (participant's licence) | tools |
 

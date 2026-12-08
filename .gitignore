@@ -37,3 +37,7 @@ app/android/app/src/main/assets/plugins/
 # deck build output (final copy lives in docs/deck)
 tools/deck/*.pptx
 tools/deck/render/
+
+# local only
+CLAUDE.md
+docs/VIDEO_SCRIPT.md
