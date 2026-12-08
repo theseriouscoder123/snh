@@ -30,16 +30,27 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   bool _talking = false;
   bool _hasText = false;
+
+  /// The finger is on the mic right now (recording may still be starting).
+  bool _pressed = false;
   final _talkWatch = Stopwatch();
   Timer? _talkTick;
 
   /// Push-to-talk: hold the mic, speak, let go to send to the whole group (multi-hop, like any file).
+  /// Starts recording the moment the finger goes down (no long-press delay, so the first word isn't lost).
   Future<void> _talkStart() async {
     if (_talking || _sending) return;
-    if (!await ensurePermission(context, widget.engine, 'microphone')) return;
+    _pressed = true;
+    if (!await ensurePermission(context, widget.engine, 'microphone')) {
+      _pressed = false;
+      return;
+    }
+    // Asking for permission takes the finger off the button: this press only grants it.
+    if (!_pressed || !mounted) return;
     final error = await widget.engine.recordStart('voice-${DateTime.now().millisecondsSinceEpoch}');
     if (!mounted) return;
     if (error != null) {
+      _pressed = false;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Can\'t record: $error')));
       return;
     }
@@ -48,9 +59,12 @@ class _ChatScreenState extends State<ChatScreen> {
       ..start();
     _talkTick = Timer.periodic(const Duration(milliseconds: 250), (_) => setState(() {}));
     setState(() => _talking = true);
+    // Let go while the recorder was still starting: finish now (too short ones are dropped by the recorder).
+    if (!_pressed) _talkEnd();
   }
 
   Future<void> _talkEnd() async {
+    _pressed = false;
     if (!_talking) return;
     _talkTick?.cancel();
     _talkWatch.stop();
@@ -58,7 +72,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final r = await widget.engine.recordStop();
     if (!mounted) return;
     if (r == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Hold the mic while you speak')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Hold the mic while you speak, let go to send')));
       return;
     }
     final s = (r.ms / 1000).round();
@@ -203,28 +217,36 @@ class _ChatScreenState extends State<ChatScreen> {
             SafeArea(
               top: false,
               child: Container(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
                 decoration: BoxDecoration(
                   color: s.surface,
                   border: Border(top: BorderSide(color: s.outlineVariant)),
                 ),
-                child: Row(children: [
-                  IconButton(
-                    tooltip: 'Share photos or videos with the group',
-                    onPressed: _sending ? null : _attach,
-                    icon: _sending
-                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.attach_file_rounded),
+                // Buttons sit at the bottom, next to the last line, as the text box grows; send and mic share one slot.
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  SizedBox.square(
+                    dimension: 48,
+                    child: IconButton(
+                      tooltip: 'Share photos or videos with the group',
+                      onPressed: _sending || _talking ? null : _attach,
+                      icon: _sending
+                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.attach_file_rounded),
+                    ),
                   ),
                   Expanded(
                     child: _talking
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+                        ? Container(
+                            height: 48,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(color: s.errorContainer, borderRadius: BorderRadius.circular(24)),
                             child: Row(children: [
                               Icon(Icons.fiber_manual_record_rounded, color: s.error, size: 16),
                               const SizedBox(width: 8),
-                              Text('Recording ${(_talkWatch.elapsedMilliseconds / 1000).toStringAsFixed(0)} s · let go to send',
-                                  style: text.bodyMedium),
+                              Expanded(
+                                child: Text('${(_talkWatch.elapsedMilliseconds / 1000).toStringAsFixed(0)} s · let go to send',
+                                    style: text.bodyMedium?.copyWith(color: s.onErrorContainer), maxLines: 1, overflow: TextOverflow.ellipsis),
+                              ),
                             ]),
                           )
                         : TextField(
@@ -240,28 +262,58 @@ class _ChatScreenState extends State<ChatScreen> {
                             onSubmitted: (_) => _send(),
                           ),
                   ),
-                  if (_hasText)
-                    IconButton.filled(tooltip: 'Send', onPressed: _send, icon: const Icon(Icons.send_rounded))
-                  else
-                    // Hold to talk. A plain tap explains how.
-                    GestureDetector(
-                      onLongPressStart: (_) => _talkStart(),
-                      onLongPressEnd: (_) => _talkEnd(),
-                      onLongPressCancel: _talkEnd,
-                      child: IconButton.filled(
-                        tooltip: 'Hold to record a voice message',
-                        style: _talking ? IconButton.styleFrom(backgroundColor: s.error) : null,
-                        onPressed: () => ScaffoldMessenger.of(context)
-                            .showSnackBar(const SnackBar(content: Text('Hold the mic to record, let go to send'))),
-                        icon: Icon(_talking ? Icons.mic_rounded : Icons.mic_none_rounded),
-                      ),
-                    ),
+                  const SizedBox(width: 8),
+                  SizedBox.square(
+                    dimension: 48,
+                    child: _hasText
+                        ? IconButton.filled(tooltip: 'Send', onPressed: _send, icon: const Icon(Icons.send_rounded))
+                        : _HoldToTalk(
+                            talking: _talking,
+                            enabled: !_sending,
+                            onDown: _talkStart,
+                            onUp: _talkEnd,
+                          ),
+                  ),
                 ]),
               ),
             ),
           ]),
         );
       },
+    );
+  }
+}
+
+/// The mic: recording runs exactly while the finger is down. A raw [Listener] (not a long press inside an
+/// IconButton, whose tooltip fought for the same gesture) so it starts at once and always sees the finger lift.
+class _HoldToTalk extends StatelessWidget {
+  const _HoldToTalk({required this.talking, required this.enabled, required this.onDown, required this.onUp});
+
+  final bool talking;
+  final bool enabled;
+  final VoidCallback onDown;
+  final VoidCallback onUp;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: 'Hold to record a voice message',
+      child: Listener(
+        onPointerDown: enabled ? (_) => onDown() : null,
+        onPointerUp: enabled ? (_) => onUp() : null,
+        onPointerCancel: enabled ? (_) => onUp() : null,
+        child: AnimatedScale(
+          scale: talking ? 1.15 : 1,
+          duration: const Duration(milliseconds: 120),
+          child: Material(
+            color: !enabled ? s.onSurface.withValues(alpha: 0.12) : (talking ? s.error : s.primary),
+            shape: const CircleBorder(),
+            child: Icon(talking ? Icons.mic_rounded : Icons.mic_none_rounded, color: talking ? s.onError : s.onPrimary),
+          ),
+        ),
+      ),
     );
   }
 }
